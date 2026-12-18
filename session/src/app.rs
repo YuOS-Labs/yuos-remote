@@ -88,13 +88,14 @@ impl App {
         event_loop.exit();
     }
 
-    /// The remote desktop size for the window: physical pixels, even sides.
+    /// The remote desktop size for the window, with even sides. Yu OS does not
+    /// scale remote outputs yet, so a high-density window gets its logical
+    /// size and the desktop keeps its normal size, scaled up on the GPU.
     fn desktop_size(window: &Window) -> (u16, u16, u32) {
-        let size = window.inner_size();
-        let width = size.width.clamp(640, 8192) & !1;
-        let height = size.height.clamp(480, 8192) & !1;
-        let scale = (window.scale_factor() * 100.0).round() as u32;
-        (width as u16, height as u16, scale)
+        let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+        let width = (size.width.round() as u32).clamp(640, 8192) & !1;
+        let height = (size.height.round() as u32).clamp(480, 8192) & !1;
+        (width as u16, height as u16, 100)
     }
 
     fn start(&mut self, window: &Window) -> anyhow::Result<()> {
