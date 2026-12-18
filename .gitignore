@@ -1,3 +1,5 @@
 /target
 /launcher/node_modules
 /launcher/dist
+/launcher/src-tauri/binaries
+/launcher/src-tauri/gen

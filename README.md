@@ -11,7 +11,7 @@ connection through it and shows the desktop in a native window.
 | Path | Role |
 | --- | --- |
 | `session/` | `yuos-remote-session`: one remote desktop window. IronRDP client, OpenH264 decoding, wgpu presentation, keyboard and mouse |
-| `launcher/` | Tauri app: saved computers, sign-in, starting sessions |
+| `launcher/` | `yuos-remote`: Tauri + React app with the saved computers. Passwords stay in the system keychain; the first SSH host key of a computer is pinned |
 
 ## Latency
 
@@ -33,3 +33,16 @@ echo "$PASSWORD" | target/release/yuos-remote-session --host HOST --user USER --
 
 `--ssh-host-key SHA256:…` pins the SSH host key printed by an earlier session.
 Ctrl+Alt+Enter toggles full screen.
+
+## Launcher
+
+```bash
+cd launcher && npm ci
+cargo build --release -p yuos-remote-session
+mkdir -p src-tauri/binaries
+cp ../target/release/yuos-remote-session src-tauri/binaries/yuos-remote-session-$(rustc -vV | sed -n 's/host: //p')
+npx tauri build
+```
+
+`.github/workflows/build.yml` builds the macOS (Apple silicon) and Windows
+installers.

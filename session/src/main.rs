@@ -4,6 +4,8 @@
 //! password on standard input. It prints `ssh-host-key <fingerprint>` and
 //! `connected` on standard output, and an error on standard error.
 
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod keys;
 mod render;
