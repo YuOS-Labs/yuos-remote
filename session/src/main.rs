@@ -1,0 +1,170 @@
+//! Yu Remote session: one remote desktop window.
+//!
+//! The launcher starts it with the connection on the command line and the
+//! password on standard input. It prints `ssh-host-key <fingerprint>` and
+//! `connected` on standard output, and an error on standard error.
+
+mod app;
+mod keys;
+mod render;
+mod tunnel;
+
+use std::io::BufRead;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use ironrdp::client::config::{ConfigBuilder, Destination};
+use ironrdp::client::h264::H264DecoderFactory;
+use ironrdp::client::rdp::RdpOutputEvent;
+use ironrdp_egfx::decode::{DecodedFrame, DecoderResult, H264Decoder, OpenH264Decoder, YuvMatrix};
+use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
+use winit::dpi::LogicalSize;
+use winit::event_loop::EventLoop;
+
+const USAGE: &str = "usage: yuos-remote-session --host HOST --user USER [--port 3389] \
+[--ssh [--ssh-port 22] [--ssh-host-key SHA256:...]] [--size WxH] [--fullscreen]  (password on stdin)";
+
+struct Options {
+    host: String,
+    port: u16,
+    user: String,
+    ssh: bool,
+    ssh_port: u16,
+    ssh_host_key: Option<String>,
+    size: (f64, f64),
+    fullscreen: bool,
+}
+
+/// OpenH264 converting whole pictures to RGBA with SIMD in BT.709 full range,
+/// the graphics pipeline's color space. Offering YUV planes instead would make
+/// the library convert them pixel by pixel, which loses chroma in places.
+struct Rgba(OpenH264Decoder);
+
+impl H264Decoder for Rgba {
+    fn decode(&mut self, data: &[u8]) -> DecoderResult<DecodedFrame> {
+        self.0.decode(data)
+    }
+
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
+fn options() -> Result<Options> {
+    let mut options = Options {
+        host: String::new(),
+        port: 3389,
+        user: String::new(),
+        ssh: false,
+        ssh_port: 22,
+        ssh_host_key: None,
+        size: (1280.0, 800.0),
+        fullscreen: false,
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or_else(|| anyhow!("{arg} needs a value"));
+        match arg.as_str() {
+            "--host" => options.host = value()?,
+            "--port" => options.port = value()?.parse().context("--port")?,
+            "--user" => options.user = value()?,
+            "--ssh" => options.ssh = true,
+            "--ssh-port" => options.ssh_port = value()?.parse().context("--ssh-port")?,
+            "--ssh-host-key" => options.ssh_host_key = Some(value()?),
+            "--size" => {
+                let size = value()?;
+                let (width, height) = size.split_once('x').ok_or_else(|| anyhow!("--size WxH"))?;
+                options.size = (width.parse()?, height.parse()?);
+            }
+            "--fullscreen" => options.fullscreen = true,
+            _ => bail!("{USAGE}"),
+        }
+    }
+    if options.host.is_empty() || options.user.is_empty() {
+        bail!("{USAGE}");
+    }
+    Ok(options)
+}
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("YUOS_REMOTE_LOG").unwrap_or_else(|_| "warn".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    if let Err(error) = run() {
+        eprintln!("error: {error:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let options = options()?;
+    let mut password = String::new();
+    std::io::stdin().lock().read_line(&mut password).context("read the password")?;
+    let password = password.trim_end_matches(['\r', '\n']).to_owned();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let destination = if options.ssh {
+        let target = tunnel::Target {
+            host: options.host.clone(),
+            port: options.ssh_port,
+            user: options.user.clone(),
+            password: password.clone(),
+            fingerprint: options.ssh_host_key.clone(),
+        };
+        let (port, fingerprint) = runtime.block_on(tunnel::open(target, options.port))?;
+        println!("ssh-host-key {fingerprint}");
+        format!("127.0.0.1:{port}")
+    } else {
+        format!("{}:{}", options.host, options.port)
+    };
+
+    let event_loop = EventLoop::<RdpOutputEvent>::with_user_event().build()?;
+    let user = options.user.clone();
+    let connect = Box::new(move |width: u16, height: u16, scale: u32| {
+        ConfigBuilder::new()
+            .with_destination(Destination::new(destination)?)
+            .with_username(user)
+            .with_password(password)
+            .with_client_name("Yu Remote")
+            .with_client_build(1)
+            .with_client_dir("yuos-remote")
+            .with_platform(if cfg!(windows) {
+                MajorPlatformType::WINDOWS
+            } else if cfg!(target_os = "macos") {
+                MajorPlatformType::MACINTOSH
+            } else {
+                MajorPlatformType::UNIX
+            })
+            .with_credssp(false)
+            .with_tls(true)
+            .with_autologon(true)
+            .with_desktop_width(width)
+            .with_desktop_height(height)
+            .with_desktop_scale_factor(scale)
+            .with_graphics_pipeline(true)
+            .with_h264_decoder(Some(H264DecoderFactory::new(|| {
+                OpenH264Decoder::new()
+                    .ok()
+                    .map(|decoder| Box::new(Rgba(decoder.with_yuv_matrix(YuvMatrix::Bt709Full))) as Box<dyn H264Decoder>)
+            })))
+            // Mouse motion goes out as it happens instead of in batches.
+            .with_input_send_interval(Duration::from_millis(1))
+            .build()
+    });
+    let mut app = app::App::new(
+        format!("{} — Yu Remote", options.host),
+        LogicalSize::new(options.size.0, options.size.1),
+        options.fullscreen,
+        runtime.handle().clone(),
+        event_loop.create_proxy(),
+        connect,
+    );
+    event_loop.run_app(&mut app)?;
+    if let Some(error) = app.error {
+        bail!(error);
+    }
+    Ok(())
+}

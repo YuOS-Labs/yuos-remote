@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = ["session"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "LicenseRef-Proprietary"
+publish = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

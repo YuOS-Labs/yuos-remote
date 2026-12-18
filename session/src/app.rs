@@ -1,0 +1,324 @@
+//! The session window: remote frames in, keyboard and mouse out.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ironrdp::client::config::Config;
+use ironrdp::client::output_channel::output_channel;
+use ironrdp::client::rdp::{RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent};
+use ironrdp::input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+use winit::window::{CursorIcon, CustomCursor, Fullscreen, Window, WindowId};
+
+use crate::keys;
+use crate::render::Renderer;
+
+/// Wait for the window to settle before asking the server for a new size.
+const RESIZE_DELAY: Duration = Duration::from_millis(200);
+
+pub struct App {
+    title: String,
+    size: LogicalSize<f64>,
+    fullscreen: bool,
+    connect: Option<Box<dyn FnOnce(u16, u16, u32) -> anyhow::Result<Config>>>,
+    runtime: tokio::runtime::Handle,
+    proxy: EventLoopProxy<RdpOutputEvent>,
+    input: Option<RdpInputSender>,
+    window: Option<Arc<Window>>,
+    renderer: Option<Renderer>,
+    keys: Database,
+    modifiers: ModifiersState,
+    desktop: (u32, u32),
+    dirty: bool,
+    resize_at: Option<Instant>,
+    scroll: (f64, f64),
+    pub error: Option<String>,
+}
+
+impl App {
+    pub fn new(
+        title: String,
+        size: LogicalSize<f64>,
+        fullscreen: bool,
+        runtime: tokio::runtime::Handle,
+        proxy: EventLoopProxy<RdpOutputEvent>,
+        connect: Box<dyn FnOnce(u16, u16, u32) -> anyhow::Result<Config>>,
+    ) -> Self {
+        Self {
+            title,
+            size,
+            fullscreen,
+            connect: Some(connect),
+            runtime,
+            proxy,
+            input: None,
+            window: None,
+            renderer: None,
+            keys: Database::new(),
+            modifiers: ModifiersState::empty(),
+            desktop: (0, 0),
+            dirty: false,
+            resize_at: None,
+            scroll: (0.0, 0.0),
+            error: None,
+        }
+    }
+
+    fn send(&self, operations: impl IntoIterator<Item = Operation>, keys: &mut Database) {
+        let events = keys.apply(operations);
+        if !events.is_empty() {
+            if let Some(input) = &self.input {
+                let _ = input.try_send(RdpInputEvent::FastPath(events));
+            }
+        }
+    }
+
+    fn operate(&mut self, operations: impl IntoIterator<Item = Operation>) {
+        let mut keys = std::mem::take(&mut self.keys);
+        self.send(operations, &mut keys);
+        self.keys = keys;
+    }
+
+    fn fail(&mut self, event_loop: &ActiveEventLoop, error: String) {
+        self.error = Some(error);
+        event_loop.exit();
+    }
+
+    /// The remote desktop size for the window: physical pixels, even sides.
+    fn desktop_size(window: &Window) -> (u16, u16, u32) {
+        let size = window.inner_size();
+        let width = size.width.clamp(640, 8192) & !1;
+        let height = size.height.clamp(480, 8192) & !1;
+        let scale = (window.scale_factor() * 100.0).round() as u32;
+        (width as u16, height as u16, scale)
+    }
+
+    fn start(&mut self, window: &Window) -> anyhow::Result<()> {
+        let Some(connect) = self.connect.take() else { return Ok(()) };
+        let (width, height, scale) = Self::desktop_size(window);
+        let config = connect(width, height, scale)?;
+        let (sender, mut receiver) = output_channel(64);
+        let client = RdpClient::new(config, sender).with_desktop_updates();
+        self.input = Some(client.input_sender());
+        let proxy = self.proxy.clone();
+        self.runtime.spawn(async move {
+            while let Some(event) = receiver.recv().await {
+                if proxy.send_event(event).is_err() {
+                    break;
+                }
+            }
+        });
+        // The client's future is not Send; it gets a thread of its own.
+        let runtime = self.runtime.clone();
+        std::thread::Builder::new().name("rdp".into()).spawn(move || runtime.block_on(client.run()))?;
+        Ok(())
+    }
+
+    fn position(&self, x: f64, y: f64) -> MousePosition {
+        let Some(window) = &self.window else { return MousePosition { x: 0, y: 0 } };
+        let size = window.inner_size();
+        let (width, height) = self.desktop;
+        let scale = |value: f64, window: u32, desktop: u32| {
+            (value * f64::from(desktop) / f64::from(window.max(1))).clamp(0.0, f64::from(desktop.saturating_sub(1))) as u16
+        };
+        MousePosition { x: scale(x, size.width, width), y: scale(y, size.height, height) }
+    }
+
+    fn toggle_fullscreen(&self) {
+        if let Some(window) = &self.window {
+            let fullscreen = window.fullscreen().is_none().then_some(Fullscreen::Borderless(None));
+            window.set_fullscreen(fullscreen);
+        }
+    }
+}
+
+impl ApplicationHandler<RdpOutputEvent> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let mut attributes = Window::default_attributes().with_title(&self.title).with_inner_size(self.size);
+        if self.fullscreen {
+            attributes = attributes.with_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => Arc::new(window),
+            Err(error) => return self.fail(event_loop, format!("open the window: {error}")),
+        };
+        match Renderer::new(window.clone()) {
+            Ok(renderer) => self.renderer = Some(renderer),
+            Err(error) => return self.fail(event_loop, format!("graphics: {error:#}")),
+        }
+        if let Err(error) = self.start(&window) {
+            return self.fail(event_loop, format!("{error:#}"));
+        }
+        self.window = Some(window);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => {
+                if let Some(input) = &self.input {
+                    let _ = input.try_send(RdpInputEvent::Close);
+                }
+                event_loop.exit();
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.resize(size.width, size.height);
+                }
+                self.dirty = true;
+                self.resize_at = Some(Instant::now() + RESIZE_DELAY);
+            }
+            WindowEvent::RedrawRequested => self.dirty = true,
+            WindowEvent::Focused(false) => {
+                let events = self.keys.release_all();
+                if let Some(input) = &self.input {
+                    let _ = input.try_send(RdpInputEvent::FastPath(events));
+                }
+            }
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else { return };
+                let pressed = event.state == ElementState::Pressed;
+                if pressed
+                    && code == KeyCode::Enter
+                    && self.modifiers.control_key()
+                    && self.modifiers.alt_key()
+                {
+                    self.toggle_fullscreen();
+                    return;
+                }
+                let Some(code) = keys::scancode(code) else { return };
+                let code = Scancode::from_u16(code);
+                self.operate([if pressed { Operation::KeyPressed(code) } else { Operation::KeyReleased(code) }]);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let position = self.position(position.x, position.y);
+                self.operate([Operation::MouseMove(position)]);
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    WinitButton::Left => MouseButton::Left,
+                    WinitButton::Right => MouseButton::Right,
+                    WinitButton::Middle => MouseButton::Middle,
+                    WinitButton::Back => MouseButton::X1,
+                    WinitButton::Forward => MouseButton::X2,
+                    WinitButton::Other(_) => return,
+                };
+                self.operate([match state {
+                    ElementState::Pressed => Operation::MouseButtonPressed(button),
+                    ElementState::Released => Operation::MouseButtonReleased(button),
+                }]);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                // One wheel notch is 120 units; touchpads scroll in pixels.
+                let (x, y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (f64::from(x) * 120.0, f64::from(y) * 120.0),
+                    MouseScrollDelta::PixelDelta(delta) => (delta.x * 3.0, delta.y * 3.0),
+                };
+                self.scroll.0 += x;
+                self.scroll.1 += y;
+                let mut operations = Vec::new();
+                for (is_vertical, amount) in [(true, &mut self.scroll.1), (false, &mut self.scroll.0)] {
+                    let units = amount.trunc().clamp(-32767.0, 32767.0);
+                    if units != 0.0 {
+                        *amount -= units;
+                        let units = if is_vertical { units } else { -units };
+                        operations.push(Operation::WheelRotations(WheelRotations { is_vertical, rotation_units: units as i16 }));
+                    }
+                }
+                self.operate(operations);
+            }
+            _ => {}
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: RdpOutputEvent) {
+        match event {
+            RdpOutputEvent::DesktopUpdate(update) => {
+                let (pixels, width, height, region) = update.into_parts();
+                let (width, height) = (u32::from(width.get()), u32::from(height.get()));
+                self.desktop = (width, height);
+                if let Some(renderer) = &mut self.renderer {
+                    let (x, y) = (u32::from(region.left), u32::from(region.top));
+                    let (w, h) = (u32::from(region.right) - x + 1, u32::from(region.bottom) - y + 1);
+                    renderer.update(width, height, x, y, w, h, &pixels);
+                    self.dirty = true;
+                }
+            }
+            RdpOutputEvent::Image { buffer, width, height } => {
+                let (width, height) = (u32::from(width.get()), u32::from(height.get()));
+                self.desktop = (width, height);
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.update(width, height, 0, 0, width, height, &buffer);
+                    self.dirty = true;
+                }
+            }
+            RdpOutputEvent::DesktopSize(size) => self.desktop = (u32::from(size.width), u32::from(size.height)),
+            RdpOutputEvent::Connected => println!("connected"),
+            RdpOutputEvent::PointerHidden => {
+                if let Some(window) = &self.window {
+                    window.set_cursor_visible(false);
+                }
+            }
+            RdpOutputEvent::PointerDefault => {
+                if let Some(window) = &self.window {
+                    window.set_cursor(CursorIcon::Default);
+                    window.set_cursor_visible(true);
+                }
+            }
+            RdpOutputEvent::PointerBitmap(pointer) => {
+                if let (Some(window), Ok(cursor)) = (
+                    &self.window,
+                    CustomCursor::from_rgba(
+                        pointer.bitmap_data.clone(),
+                        pointer.width,
+                        pointer.height,
+                        pointer.hotspot_x,
+                        pointer.hotspot_y,
+                    ),
+                ) {
+                    window.set_cursor(event_loop.create_custom_cursor(cursor));
+                    window.set_cursor_visible(true);
+                }
+            }
+            RdpOutputEvent::ConnectionFailure(error) => self.fail(event_loop, format!("{error}")),
+            RdpOutputEvent::Terminated(result) => {
+                if let Err(error) = result {
+                    self.error = Some(format!("{error}"));
+                }
+                event_loop.exit();
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(at) = self.resize_at {
+            if Instant::now() >= at {
+                self.resize_at = None;
+                if let (Some(window), Some(input)) = (&self.window, &self.input) {
+                    let (width, height, scale_factor) = Self::desktop_size(window);
+                    let _ = input.try_send(RdpInputEvent::Resize { width, height, scale_factor, physical_size: None });
+                }
+            }
+        }
+        // Everything that arrived is applied; show it now.
+        if std::mem::take(&mut self.dirty) {
+            if let Some(renderer) = &mut self.renderer {
+                if let Err(error) = renderer.present() {
+                    return self.fail(event_loop, format!("{error:#}"));
+                }
+            }
+        }
+        event_loop.set_control_flow(match self.resize_at {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        });
+    }
+}
