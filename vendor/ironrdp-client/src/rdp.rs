@@ -40,7 +40,6 @@ use ironrdp_pdu::input::mouse_rel::{MouseRelPdu, PointerRelFlags};
 #[cfg(any(
     feature = "dvc-pipe-proxy",
     all(windows, feature = "dvc-com-plugin"),
-    feature = "sound",
     all(windows, feature = "webauthn")
 ))]
 use ironrdp_pdu::pdu_other_err;
