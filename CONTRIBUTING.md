@@ -24,13 +24,14 @@ the first SSH host key it sees.
   OpenH264 decodes them, converting whole pictures to RGB with SIMD in BT.709
   full range.
 - **Display:** changed regions are written into a wgpu texture as they arrive
-  and presented without waiting for vertical sync. On high-density screens the
-  desktop uses the window's logical size and the GPU scales it.
+  and presented without waiting for vertical sync. The desktop has the window's
+  pixels and the screen's scale, so text is as sharp as in local apps.
 - **Input:** keys are sent as PC scancodes derived from the physical key
   position, so layouts work the same on macOS and Windows. The remote pointer
   image becomes the native cursor.
-- **Resizing:** a new window size reconnects at that size; Yu OS keeps the
-  session.
+- **Resizing:** a new window size or screen scale reconnects at that size; Yu
+  OS keeps the session. On Windows the window keeps its pixels when dragged to
+  a screen of another scale.
 
 ## Build
 

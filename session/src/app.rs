@@ -30,8 +30,8 @@ pub struct App {
     input: Option<RdpInputSender>,
     /// Events of earlier connections, replaced by a reconnect, are ignored.
     generation: u64,
-    /// The desktop size the current connection asked for.
-    requested: (u16, u16),
+    /// The desktop size and density the current connection asked for.
+    requested: (u16, u16, u32),
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     keys: Database,
@@ -61,7 +61,7 @@ impl App {
             proxy,
             input: None,
             generation: 0,
-            requested: (0, 0),
+            requested: (0, 0, 0),
             window: None,
             renderer: None,
             keys: Database::new(),
@@ -94,27 +94,28 @@ impl App {
         event_loop.exit();
     }
 
-    /// The remote desktop size for the window, with even sides. Yu OS does not
-    /// scale remote outputs yet, so a high-density window gets its logical
-    /// size and the desktop keeps its normal size, scaled up on the GPU.
+    /// The remote desktop at the window's pixels, with even sides, and its
+    /// density, so text is as sharp as on the local screen.
     fn desktop_size(window: &Window) -> (u16, u16, u32) {
-        let size = window.inner_size().to_logical::<f64>(window.scale_factor());
-        let width = (size.width.round() as u32).clamp(640, 8192) & !1;
-        let height = (size.height.round() as u32).clamp(480, 8192) & !1;
-        (width as u16, height as u16, 100)
+        let size = window.inner_size();
+        let width = size.width.clamp(640, 8192) & !1;
+        let height = size.height.clamp(480, 8192) & !1;
+        let scale = (window.scale_factor() * 100.0).round() as u32;
+        (width as u16, height as u16, scale)
     }
 
     /// Connect at the window's size. A new size reconnects instead of asking
     /// the session to resize: the IronRDP client only completes a resize by
     /// reactivation, and Yu OS resizes through the graphics pipeline.
     fn start(&mut self, window: &Window) -> anyhow::Result<()> {
-        let (width, height, scale) = Self::desktop_size(window);
+        let requested = Self::desktop_size(window);
+        let (width, height, scale) = requested;
         let config = (self.connect)(width, height, scale)?;
         if let Some(input) = self.input.take() {
             let _ = input.try_send(RdpInputEvent::Close);
         }
         self.generation += 1;
-        self.requested = (width, height);
+        self.requested = requested;
         let (sender, mut receiver) = output_channel(64);
         let client = RdpClient::new(config, sender).with_desktop_updates();
         self.input = Some(client.input_sender());
@@ -193,6 +194,18 @@ impl ApplicationHandler<(u64, RdpOutputEvent)> for App {
                     renderer.resize(size.width, size.height);
                 }
                 self.dirty = true;
+                self.resize_at = Some(Instant::now() + RESIZE_DELAY);
+            }
+            WindowEvent::ScaleFactorChanged { mut inner_size_writer, .. } => {
+                // Windows would resize the window to keep its size in points as
+                // it crosses to a screen of another density. Mid-drag that pulls
+                // it back across the border, and the two screens fight over it;
+                // keeping its pixels keeps it where it is.
+                if cfg!(windows) {
+                    if let Some(window) = &self.window {
+                        let _ = inner_size_writer.request_inner_size(window.inner_size());
+                    }
+                }
                 self.resize_at = Some(Instant::now() + RESIZE_DELAY);
             }
             WindowEvent::RedrawRequested => self.dirty = true,
@@ -327,10 +340,9 @@ impl ApplicationHandler<(u64, RdpOutputEvent)> for App {
             if Instant::now() >= at {
                 self.resize_at = None;
                 // Windows reports the size once as the window opens; only a
-                // different size needs a new connection.
+                // different size or density needs a new connection.
                 if let Some(window) = self.window.clone() {
-                    let (width, height, _) = Self::desktop_size(&window);
-                    if (width, height) != self.requested {
+                    if Self::desktop_size(&window) != self.requested {
                         if let Err(error) = self.start(&window) {
                             return self.fail(event_loop, format!("{error:#}"));
                         }
