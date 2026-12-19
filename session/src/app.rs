@@ -340,9 +340,11 @@ impl ApplicationHandler<(u64, RdpOutputEvent)> for App {
             if Instant::now() >= at {
                 self.resize_at = None;
                 // Windows reports the size once as the window opens; only a
-                // different size or density needs a new connection.
+                // different size or density needs a new connection. A
+                // minimized window has no size and keeps its desktop.
                 if let Some(window) = self.window.clone() {
-                    if Self::desktop_size(&window) != self.requested {
+                    let size = window.inner_size();
+                    if size.width > 0 && size.height > 0 && Self::desktop_size(&window) != self.requested {
                         if let Err(error) = self.start(&window) {
                             return self.fail(event_loop, format!("{error:#}"));
                         }
