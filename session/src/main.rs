@@ -123,13 +123,13 @@ fn run() -> Result<()> {
         format!("{}:{}", options.host, options.port)
     };
 
-    let event_loop = EventLoop::<RdpOutputEvent>::with_user_event().build()?;
+    let event_loop = EventLoop::<(u64, RdpOutputEvent)>::with_user_event().build()?;
     let user = options.user.clone();
     let connect = Box::new(move |width: u16, height: u16, scale: u32| {
         ConfigBuilder::new()
-            .with_destination(Destination::new(destination)?)
-            .with_username(user)
-            .with_password(password)
+            .with_destination(Destination::new(destination.clone())?)
+            .with_username(user.clone())
+            .with_password(password.clone())
             .with_client_name("Yu Remote")
             .with_client_build(1)
             .with_client_dir("yuos-remote")

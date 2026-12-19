@@ -1,6 +1,6 @@
 //! SSH tunnel to the remote desktop service, which listens only on the remote
-//! computer's loopback address. The RDP client connects to a local port that
-//! forwards its single connection through an SSH `direct-tcpip` channel.
+//! computer's loopback address. The RDP client connects to a local port; each
+//! connection (reconnects included) gets its own SSH `direct-tcpip` channel.
 
 use std::sync::Arc;
 
@@ -67,21 +67,26 @@ pub async fn open(target: Target, remote_port: u16) -> Result<(u16, String)> {
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let local_port = listener.local_addr()?.port();
+    let session = Arc::new(session);
     tokio::spawn(async move {
-        let result: Result<()> = async {
-            let (mut local, _) = listener.accept().await?;
-            local.set_nodelay(true)?;
-            let channel = session
-                .channel_open_direct_tcpip("127.0.0.1", u32::from(remote_port), "127.0.0.1", u32::from(local_port))
-                .await
-                .context("open the remote desktop channel")?;
-            let mut remote = channel.into_stream();
-            tokio::io::copy_bidirectional(&mut local, &mut remote).await?;
-            Ok(())
-        }
-        .await;
-        if let Err(error) = result {
-            tracing::warn!(error = %format!("{error:#}"), "SSH tunnel closed");
+        while let Ok((mut local, _)) = listener.accept().await {
+            let session = session.clone();
+            tokio::spawn(async move {
+                let result: Result<()> = async {
+                    local.set_nodelay(true)?;
+                    let channel = session
+                        .channel_open_direct_tcpip("127.0.0.1", u32::from(remote_port), "127.0.0.1", u32::from(local_port))
+                        .await
+                        .context("open the remote desktop channel")?;
+                    let mut remote = channel.into_stream();
+                    tokio::io::copy_bidirectional(&mut local, &mut remote).await?;
+                    Ok(())
+                }
+                .await;
+                if let Err(error) = result {
+                    tracing::debug!(error = %format!("{error:#}"), "SSH tunnel connection closed");
+                }
+            });
         }
     });
     Ok((local_port, fingerprint))

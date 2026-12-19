@@ -17,17 +17,21 @@ use winit::window::{CursorIcon, CustomCursor, Fullscreen, Window, WindowId};
 use crate::keys;
 use crate::render::Renderer;
 
-/// Wait for the window to settle before asking the server for a new size.
+/// Wait for the window to settle before reconnecting at its new size.
 const RESIZE_DELAY: Duration = Duration::from_millis(200);
 
 pub struct App {
     title: String,
     size: LogicalSize<f64>,
     fullscreen: bool,
-    connect: Option<Box<dyn FnOnce(u16, u16, u32) -> anyhow::Result<Config>>>,
+    connect: Box<dyn Fn(u16, u16, u32) -> anyhow::Result<Config>>,
     runtime: tokio::runtime::Handle,
-    proxy: EventLoopProxy<RdpOutputEvent>,
+    proxy: EventLoopProxy<(u64, RdpOutputEvent)>,
     input: Option<RdpInputSender>,
+    /// Events of earlier connections, replaced by a reconnect, are ignored.
+    generation: u64,
+    /// The desktop size the current connection asked for.
+    requested: (u16, u16),
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     keys: Database,
@@ -45,17 +49,19 @@ impl App {
         size: LogicalSize<f64>,
         fullscreen: bool,
         runtime: tokio::runtime::Handle,
-        proxy: EventLoopProxy<RdpOutputEvent>,
-        connect: Box<dyn FnOnce(u16, u16, u32) -> anyhow::Result<Config>>,
+        proxy: EventLoopProxy<(u64, RdpOutputEvent)>,
+        connect: Box<dyn Fn(u16, u16, u32) -> anyhow::Result<Config>>,
     ) -> Self {
         Self {
             title,
             size,
             fullscreen,
-            connect: Some(connect),
+            connect,
             runtime,
             proxy,
             input: None,
+            generation: 0,
+            requested: (0, 0),
             window: None,
             renderer: None,
             keys: Database::new(),
@@ -98,17 +104,24 @@ impl App {
         (width as u16, height as u16, 100)
     }
 
+    /// Connect at the window's size. A new size reconnects instead of asking
+    /// the session to resize: the IronRDP client only completes a resize by
+    /// reactivation, and Yu OS resizes through the graphics pipeline.
     fn start(&mut self, window: &Window) -> anyhow::Result<()> {
-        let Some(connect) = self.connect.take() else { return Ok(()) };
         let (width, height, scale) = Self::desktop_size(window);
-        let config = connect(width, height, scale)?;
+        let config = (self.connect)(width, height, scale)?;
+        if let Some(input) = self.input.take() {
+            let _ = input.try_send(RdpInputEvent::Close);
+        }
+        self.generation += 1;
+        self.requested = (width, height);
         let (sender, mut receiver) = output_channel(64);
         let client = RdpClient::new(config, sender).with_desktop_updates();
         self.input = Some(client.input_sender());
-        let proxy = self.proxy.clone();
+        let (proxy, generation) = (self.proxy.clone(), self.generation);
         self.runtime.spawn(async move {
             while let Some(event) = receiver.recv().await {
-                if proxy.send_event(event).is_err() {
+                if proxy.send_event((generation, event)).is_err() {
                     break;
                 }
             }
@@ -137,7 +150,7 @@ impl App {
     }
 }
 
-impl ApplicationHandler<RdpOutputEvent> for App {
+impl ApplicationHandler<(u64, RdpOutputEvent)> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -239,7 +252,10 @@ impl ApplicationHandler<RdpOutputEvent> for App {
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: RdpOutputEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, (generation, event): (u64, RdpOutputEvent)) {
+        if generation != self.generation {
+            return;
+        }
         match event {
             RdpOutputEvent::DesktopUpdate(update) => {
                 let (pixels, width, height, region) = update.into_parts();
@@ -303,9 +319,15 @@ impl ApplicationHandler<RdpOutputEvent> for App {
         if let Some(at) = self.resize_at {
             if Instant::now() >= at {
                 self.resize_at = None;
-                if let (Some(window), Some(input)) = (&self.window, &self.input) {
-                    let (width, height, scale_factor) = Self::desktop_size(window);
-                    let _ = input.try_send(RdpInputEvent::Resize { width, height, scale_factor, physical_size: None });
+                // Windows reports the size once as the window opens; only a
+                // different size needs a new connection.
+                if let Some(window) = self.window.clone() {
+                    let (width, height, _) = Self::desktop_size(&window);
+                    if (width, height) != self.requested {
+                        if let Err(error) = self.start(&window) {
+                            return self.fail(event_loop, format!("{error:#}"));
+                        }
+                    }
                 }
             }
         }
