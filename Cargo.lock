@@ -2671,6 +2671,8 @@ dependencies = [
  "ironrdp-rail",
  "ironrdp-rdcleanpath",
  "ironrdp-rdpeai",
+ "ironrdp-rdpecam",
+ "ironrdp-rdpecam-native",
  "ironrdp-rdpei",
  "ironrdp-rdpel",
  "ironrdp-rdpemsc",
@@ -2957,6 +2959,31 @@ dependencies = [
  "ironrdp-rdpsnd",
  "ironrdp-svc",
  "tracing",
+]
+
+[[package]]
+name = "ironrdp-rdpecam"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "607a68c298b4d18d9315a277b898d73bf32fa8baa9baae840804ae23dcc0dd5f"
+dependencies = [
+ "ironrdp-core",
+ "ironrdp-dvc",
+ "ironrdp-pdu",
+ "ironrdp-svc",
+ "spin",
+ "tracing",
+]
+
+[[package]]
+name = "ironrdp-rdpecam-native"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d82328254ae2882add6e3df5ca4f60b8a362bb2f8f0408cee6fb20575fb60b7"
+dependencies = [
+ "ironrdp-rdpecam",
+ "tracing",
+ "windows",
 ]
 
 [[package]]
@@ -8738,7 +8765,7 @@ dependencies = [
 
 [[package]]
 name = "yuos-remote"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "keyring",
  "serde",
@@ -8751,7 +8778,7 @@ dependencies = [
 
 [[package]]
 name = "yuos-remote-session"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "anyhow",
  "embed-resource",

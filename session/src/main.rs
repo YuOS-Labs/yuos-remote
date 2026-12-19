@@ -129,7 +129,7 @@ fn run() -> Result<()> {
     let event_loop = EventLoop::<app::Event>::with_user_event().build()?;
     let user = options.user.clone();
     let connect = Box::new(move |width: u16, height: u16, scale: u32| {
-        ConfigBuilder::new()
+        let config = ConfigBuilder::new()
             .with_destination(Destination::new(destination.clone())?)
             .with_username(user.clone())
             .with_password(password.clone())
@@ -157,10 +157,13 @@ fn run() -> Result<()> {
             })))
             // Mouse motion goes out as it happens instead of in batches.
             .with_input_send_interval(Duration::from_millis(1))
-            // The remote desktop opens the microphone only while an app records.
+            // The remote desktop opens the microphone and camera only while an
+            // app uses them.
             .with_audio_capture(true)
-            .with_location_redirection(true)
-            .build()
+            .with_location_redirection(true);
+        #[cfg(windows)]
+        let config = config.with_cameras(ironrdp::client::camera::CameraConfig { redirect_all: true, ..Default::default() });
+        config.build()
     });
     let mut app = app::App::new(
         format!("{} — Yu Remote", options.host),

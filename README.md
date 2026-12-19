@@ -59,8 +59,10 @@ The first time you open Yu Remote, your system may ask you to confirm it:
   so another machine can't pose as it.
 - **Shared clipboard.** Copy text or a picture on one side and paste it on
   the other.
-- **Sound and microphone.** The remote desktop's sound plays on your
-  computer, and its apps can use your microphone while they record.
+- **Sound.** The remote desktop's sound plays on your computer.
+- **Microphone and camera.** The remote desktop's apps can use your
+  microphone and, on Windows, your camera, which turn on only while an app
+  uses them.
 - **Location.** On Windows, the remote desktop's time zone and weather follow
   where you are.
 - **Fits your window.** The remote desktop takes the size of your window and

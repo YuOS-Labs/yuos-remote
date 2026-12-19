@@ -24,6 +24,7 @@ ironrdp-cliprdr = "0.9"
 ironrdp-cliprdr-native = "0.9"
 
 [target.'cfg(windows)'.dependencies]
+ironrdp-client = { version = "0.2", features = ["camera"] }
 windows = { version = "0.62", features = ["Devices_Geolocation", "Foundation", "Win32_System_Com"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
