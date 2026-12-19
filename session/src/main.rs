@@ -7,6 +7,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+#[cfg(windows)]
+mod capture;
 mod keys;
 mod render;
 mod tunnel;
@@ -17,7 +19,6 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use ironrdp::client::config::{ConfigBuilder, Destination};
 use ironrdp::client::h264::H264DecoderFactory;
-use ironrdp::client::rdp::RdpOutputEvent;
 use ironrdp_egfx::decode::{DecodedFrame, DecoderResult, H264Decoder, OpenH264Decoder, YuvMatrix};
 use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
 use winit::dpi::LogicalSize;
@@ -123,7 +124,7 @@ fn run() -> Result<()> {
         format!("{}:{}", options.host, options.port)
     };
 
-    let event_loop = EventLoop::<(u64, RdpOutputEvent)>::with_user_event().build()?;
+    let event_loop = EventLoop::<app::Event>::with_user_event().build()?;
     let user = options.user.clone();
     let connect = Box::new(move |width: u16, height: u16, scale: u32| {
         ConfigBuilder::new()

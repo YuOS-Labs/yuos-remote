@@ -20,13 +20,21 @@ use crate::render::Renderer;
 /// Wait for the window to settle before reconnecting at its new size.
 const RESIZE_DELAY: Duration = Duration::from_millis(200);
 
+pub enum Event {
+    /// From the connection of a generation.
+    Rdp(u64, RdpOutputEvent),
+    /// A key the local system would have kept for itself: scancode, pressed.
+    #[cfg(windows)]
+    Key(u16, bool),
+}
+
 pub struct App {
     title: String,
     size: LogicalSize<f64>,
     fullscreen: bool,
     connect: Box<dyn Fn(u16, u16, u32) -> anyhow::Result<Config>>,
     runtime: tokio::runtime::Handle,
-    proxy: EventLoopProxy<(u64, RdpOutputEvent)>,
+    proxy: EventLoopProxy<Event>,
     input: Option<RdpInputSender>,
     /// Events of earlier connections, replaced by a reconnect, are ignored.
     generation: u64,
@@ -49,7 +57,7 @@ impl App {
         size: LogicalSize<f64>,
         fullscreen: bool,
         runtime: tokio::runtime::Handle,
-        proxy: EventLoopProxy<(u64, RdpOutputEvent)>,
+        proxy: EventLoopProxy<Event>,
         connect: Box<dyn Fn(u16, u16, u32) -> anyhow::Result<Config>>,
     ) -> Self {
         Self {
@@ -122,7 +130,7 @@ impl App {
         let (proxy, generation) = (self.proxy.clone(), self.generation);
         self.runtime.spawn(async move {
             while let Some(event) = receiver.recv().await {
-                if proxy.send_event((generation, event)).is_err() {
+                if proxy.send_event(Event::Rdp(generation, event)).is_err() {
                     break;
                 }
             }
@@ -131,6 +139,16 @@ impl App {
         let runtime = self.runtime.clone();
         std::thread::Builder::new().name("rdp".into()).spawn(move || runtime.block_on(client.run()))?;
         Ok(())
+    }
+
+    /// The remote repeats held keys itself, as Wayland clients do; a local
+    /// repeat would release and press the key again, breaking held shortcuts.
+    fn key(&mut self, code: u16, pressed: bool) {
+        let code = Scancode::from_u16(code);
+        if pressed && self.keys.is_key_pressed(code) {
+            return;
+        }
+        self.operate([if pressed { Operation::KeyPressed(code) } else { Operation::KeyReleased(code) }]);
     }
 
     fn position(&self, x: f64, y: f64) -> MousePosition {
@@ -151,7 +169,7 @@ impl App {
     }
 }
 
-impl ApplicationHandler<(u64, RdpOutputEvent)> for App {
+impl ApplicationHandler<Event> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -177,6 +195,16 @@ impl ApplicationHandler<(u64, RdpOutputEvent)> for App {
         }
         if let Err(error) = self.start(&window) {
             return self.fail(event_loop, format!("{error:#}"));
+        }
+        #[cfg(windows)]
+        {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|handle| handle.as_raw()) {
+                let proxy = self.proxy.clone();
+                crate::capture::install(handle.hwnd.get(), move |code, pressed| {
+                    let _ = proxy.send_event(Event::Key(code, pressed));
+                });
+            }
         }
         self.window = Some(window);
     }
@@ -227,9 +255,9 @@ impl ApplicationHandler<(u64, RdpOutputEvent)> for App {
                     self.toggle_fullscreen();
                     return;
                 }
-                let Some(code) = keys::scancode(code) else { return };
-                let code = Scancode::from_u16(code);
-                self.operate([if pressed { Operation::KeyPressed(code) } else { Operation::KeyReleased(code) }]);
+                if let Some(code) = keys::scancode(code) {
+                    self.key(code, pressed);
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let position = self.position(position.x, position.y);
@@ -272,10 +300,13 @@ impl ApplicationHandler<(u64, RdpOutputEvent)> for App {
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, (generation, event): (u64, RdpOutputEvent)) {
-        if generation != self.generation {
-            return;
-        }
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
+        let event = match event {
+            #[cfg(windows)]
+            Event::Key(code, pressed) => return self.key(code, pressed),
+            Event::Rdp(generation, event) if generation == self.generation => event,
+            Event::Rdp(..) => return,
+        };
         match event {
             RdpOutputEvent::DesktopUpdate(update) => {
                 let (pixels, width, height, region) = update.into_parts();

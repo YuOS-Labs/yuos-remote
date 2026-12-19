@@ -70,7 +70,11 @@ The first time you open Yu Remote, your system may ask you to confirm it:
 | --- | --- |
 | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Enter</kbd> | Enter or leave full screen |
 
-Every other key goes to the remote desktop.
+Every other key goes to the remote desktop. On Windows that includes the
+<kbd>Win</kbd> key and its shortcuts, <kbd>Alt</kbd> + <kbd>Tab</kbd>,
+<kbd>Alt</kbd> + <kbd>Esc</kbd> and <kbd>Ctrl</kbd> + <kbd>Esc</kbd> while the
+remote window is in front. <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Del</kbd>
+stays with your PC.
 
 ## Troubleshooting
 
