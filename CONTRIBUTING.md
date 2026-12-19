@@ -6,6 +6,7 @@
 | --- | --- |
 | `launcher/` | `yuos-remote`: the app window. Tauri 2 with a React frontend; saved computers, the system keychain, updates, and one session process per open desktop |
 | `session/` | `yuos-remote-session`: one remote desktop window, bundled with the launcher as a sidecar |
+| `vendor/ironrdp-client/` | IronRDP's client 0.2.0 with `TCP_NODELAY` on direct connections; upstream leaves Nagle's algorithm on, which holds back input and frame acknowledgements on the loopback hop to the SSH tunnel |
 | `assets/icon.svg` | App icon source |
 
 The launcher starts the session with the connection on the command line and the
