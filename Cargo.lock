@@ -8724,7 +8724,7 @@ dependencies = [
 
 [[package]]
 name = "yuos-remote"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "keyring",
  "serde",
@@ -8737,7 +8737,7 @@ dependencies = [
 
 [[package]]
 name = "yuos-remote-session"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "embed-resource",

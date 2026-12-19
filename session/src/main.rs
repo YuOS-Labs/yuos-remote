@@ -155,6 +155,8 @@ fn run() -> Result<()> {
             })))
             // Mouse motion goes out as it happens instead of in batches.
             .with_input_send_interval(Duration::from_millis(1))
+            // The remote desktop opens the microphone only while an app records.
+            .with_audio_capture(true)
             .build()
     });
     let mut app = app::App::new(
