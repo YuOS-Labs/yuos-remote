@@ -10,6 +10,8 @@ mod app;
 #[cfg(windows)]
 mod capture;
 mod keys;
+#[cfg(windows)]
+mod location;
 mod render;
 mod tunnel;
 
@@ -157,6 +159,7 @@ fn run() -> Result<()> {
             .with_input_send_interval(Duration::from_millis(1))
             // The remote desktop opens the microphone only while an app records.
             .with_audio_capture(true)
+            .with_location_redirection(true)
             .build()
     });
     let mut app = app::App::new(

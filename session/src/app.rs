@@ -60,6 +60,9 @@ pub struct App {
     scroll: (f64, f64),
     #[cfg(any(windows, target_os = "macos"))]
     clipboard: Option<Clipboard>,
+    /// Each connection's input, for the location thread.
+    #[cfg(windows)]
+    location: std::sync::mpsc::Sender<RdpInputSender>,
     pub error: Option<String>,
 }
 
@@ -92,6 +95,12 @@ impl App {
             scroll: (0.0, 0.0),
             #[cfg(any(windows, target_os = "macos"))]
             clipboard: None,
+            #[cfg(windows)]
+            location: {
+                let (sender, receiver) = std::sync::mpsc::channel();
+                crate::location::start(receiver);
+                sender
+            },
             error: None,
         }
     }
@@ -156,6 +165,8 @@ impl App {
             }
         };
         self.input = Some(client.input_sender());
+        #[cfg(windows)]
+        let _ = self.location.send(client.input_sender());
         let (proxy, generation) = (self.proxy.clone(), self.generation);
         self.runtime.spawn(async move {
             while let Some(event) = receiver.recv().await {
