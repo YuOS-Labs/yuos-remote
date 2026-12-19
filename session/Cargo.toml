@@ -10,6 +10,7 @@ publish.workspace = true
 anyhow = "1"
 ironrdp-egfx = { version = "0.5", features = ["openh264"] }
 ironrdp = { version = "0.18", features = ["client", "client-openh264", "input", "rustls", "connector", "pdu", "displaycontrol"] }
+ironrdp-client = { version = "0.2", features = ["clipboard"] }
 pollster = "1"
 russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "hash-sha1"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
@@ -17,6 +18,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wgpu = "31"
 winit = "0.30"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+ironrdp-cliprdr = "0.9"
+ironrdp-cliprdr-native = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

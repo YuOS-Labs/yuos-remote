@@ -20,6 +20,16 @@ use crate::render::Renderer;
 /// Wait for the window to settle before reconnecting at its new size.
 const RESIZE_DELAY: Duration = Duration::from_millis(200);
 
+/// The clipboard is shared through the system's own: its owner window (on
+/// Windows) and pasteboard (on macOS) belong to the event loop's thread.
+#[cfg(windows)]
+type Clipboard = ironrdp_cliprdr_native::WinClipboard;
+#[cfg(target_os = "macos")]
+type Clipboard = ironrdp_cliprdr_native::MacClipboard;
+/// macOS tells nobody when the pasteboard changes; it is looked at this often.
+#[cfg(target_os = "macos")]
+const PASTEBOARD_POLL: Duration = Duration::from_millis(100);
+
 pub enum Event {
     /// From the connection of a generation.
     Rdp(u64, RdpOutputEvent),
@@ -48,6 +58,8 @@ pub struct App {
     dirty: bool,
     resize_at: Option<Instant>,
     scroll: (f64, f64),
+    #[cfg(any(windows, target_os = "macos"))]
+    clipboard: Option<Clipboard>,
     pub error: Option<String>,
 }
 
@@ -78,6 +90,8 @@ impl App {
             dirty: false,
             resize_at: None,
             scroll: (0.0, 0.0),
+            #[cfg(any(windows, target_os = "macos"))]
+            clipboard: None,
             error: None,
         }
     }
@@ -126,6 +140,21 @@ impl App {
         self.requested = requested;
         let (sender, mut receiver) = output_channel(64);
         let client = RdpClient::new(config, sender).with_desktop_updates();
+        #[cfg(any(windows, target_os = "macos"))]
+        let client = {
+            self.clipboard = None;
+            match Clipboard::new(ClipboardProxy(client.input_sender())) {
+                Ok(clipboard) => {
+                    let factory = clipboard.backend_factory();
+                    self.clipboard = Some(clipboard);
+                    client.with_cliprdr_backend_factory(factory)
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "the clipboard is not shared");
+                    client
+                }
+            }
+        };
         self.input = Some(client.input_sender());
         let (proxy, generation) = (self.proxy.clone(), self.generation);
         self.runtime.spawn(async move {
@@ -391,9 +420,28 @@ impl ApplicationHandler<Event> for App {
                 }
             }
         }
-        event_loop.set_control_flow(match self.resize_at {
+        #[cfg(target_os = "macos")]
+        let poll_at = self.clipboard.as_mut().map(|clipboard| {
+            clipboard.poll();
+            Instant::now() + if clipboard.needs_poll() { Duration::from_millis(10) } else { PASTEBOARD_POLL }
+        });
+        #[cfg(not(target_os = "macos"))]
+        let poll_at = None;
+        event_loop.set_control_flow(match self.resize_at.into_iter().chain(poll_at).min() {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         });
+    }
+}
+
+/// Hands what the system clipboard produces to the connection.
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Debug)]
+struct ClipboardProxy(RdpInputSender);
+
+#[cfg(any(windows, target_os = "macos"))]
+impl ironrdp_cliprdr::backend::ClipboardMessageProxy for ClipboardProxy {
+    fn send_clipboard_message(&self, message: ironrdp_cliprdr::backend::ClipboardMessage) {
+        let _ = self.0.send_clipboard(message);
     }
 }

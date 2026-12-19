@@ -57,6 +57,8 @@ The first time you open Yu Remote, your system may ask you to confirm it:
   no open remote desktop port. Passwords stay in the macOS Keychain or the
   Windows Credential Manager, and Yu Remote remembers each computer's identity
   so another machine can't pose as it.
+- **Shared clipboard.** Copy text or a picture on one side and paste it on
+  the other.
 - **Fits your window.** The remote desktop takes the size of your window and
   follows it when you resize it or go full screen.
 - **Picks up where you left off.** Closing the window keeps your desktop
