@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Yu Remote",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "identifier": "com.yuos.remote",
   "build": {
     "frontendDist": "../dist",
@@ -27,13 +27,27 @@
     "active": true,
     "targets": "all",
     "category": "Utility",
-    "externalBin": ["binaries/yuos-remote-session"],
+    "externalBin": [
+      "binaries/yuos-remote-session"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENGMzI3NDAyRUU1RjZCQTEKUldTaGExL3VBblF5ejB4QmpzcVNoSG4rcXdRcUNkMytvWnZjNlVPTGhZdEVZdGtscE9POEtiT2QK",
+      "endpoints": [
+        "https://github.com/YuOS-Labs/yuos-remote/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

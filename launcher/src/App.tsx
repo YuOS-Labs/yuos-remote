@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import { Plus } from "lucide-react";
+import { getVersion } from "@tauri-apps/api/app";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 import { api, type Computer, type SessionState } from "./api";
 import { ComputerCard } from "./components/ComputerCard";
 import { ComputerDialog } from "./components/ComputerDialog";
@@ -11,9 +14,14 @@ export function App() {
   const [sessions, setSessions] = useState<Record<string, Session>>({});
   const [editing, setEditing] = useState<Computer | null>(null);
   const [dialog, setDialog] = useState(false);
+  const [version, setVersion] = useState("");
+  const [update, setUpdate] = useState<Update | null>(null);
+  const [updating, setUpdating] = useState<string | null>(null);
 
   useEffect(() => {
     api.list().then(setComputers);
+    getVersion().then(setVersion);
+    check().then(setUpdate).catch(() => {});
     const unlisten = api.onSession(({ id, state, message }) =>
       setSessions((current) => ({ ...current, [id]: { state, error: message } })),
     );
@@ -53,6 +61,40 @@ export function App() {
     setComputers((current) => (current ?? []).filter((item) => item.id !== computer.id));
   }
 
+  const open_sessions = Object.values(sessions).some(
+    (session) => session.state === "connecting" || session.state === "connected",
+  );
+
+  async function upgrade() {
+    if (!update) {
+      setUpdating("Checking…");
+      try {
+        const found = await check();
+        setUpdate(found);
+        setUpdating(found ? null : "Up to date");
+      } catch {
+        setUpdating("Can't reach the update server");
+      }
+      setTimeout(() => setUpdating((current) => (current === "Checking…" ? current : null)), 2500);
+      return;
+    }
+    let total = 0;
+    let received = 0;
+    setUpdating("Updating…");
+    try {
+      await update.downloadAndInstall((event) => {
+        if (event.event === "Started") total = event.data.contentLength ?? 0;
+        if (event.event === "Progress") {
+          received += event.data.chunkLength;
+          if (total) setUpdating(`Updating… ${Math.round((received * 100) / total)}%`);
+        }
+      });
+      await relaunch();
+    } catch (reason) {
+      setUpdating(String(reason));
+    }
+  }
+
   if (!computers) return null;
 
   return (
@@ -62,15 +104,37 @@ export function App() {
           <img src="/yu.svg" alt="" className="h-[22px] w-[22px]" />
           <span className="text-[15px] font-semibold tracking-tight">Yu Remote</span>
         </div>
-        {computers.length > 0 && (
-          <button
-            onClick={() => open(null)}
-            aria-label="Add computer"
-            className="grid h-9 w-9 place-items-center rounded-[10px] border border-line bg-white text-ink transition hover:border-line-strong"
-          >
-            <Plus className="h-[18px] w-[18px]" />
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {update ? (
+            <button
+              onClick={upgrade}
+              disabled={open_sessions || Boolean(updating)}
+              title={open_sessions ? "Close open desktops to update" : undefined}
+              className="h-9 rounded-full bg-accent/10 px-4 text-[13px] font-medium text-accent transition hover:bg-accent/15 disabled:opacity-50"
+            >
+              {updating ?? `Update to ${update.version}`}
+            </button>
+          ) : (
+            version && (
+              <button
+                onClick={upgrade}
+                disabled={updating === "Checking…"}
+                className="h-9 rounded-full px-3 text-[12.5px] text-muted transition hover:bg-white/80 hover:text-ink"
+              >
+                {updating ?? `v${version}`}
+              </button>
+            )
+          )}
+          {computers.length > 0 && (
+            <button
+              onClick={() => open(null)}
+              aria-label="Add computer"
+              className="grid h-9 w-9 place-items-center rounded-[10px] border border-line bg-white text-ink transition hover:border-line-strong"
+            >
+              <Plus className="h-[18px] w-[18px]" />
+            </button>
+          )}
+        </div>
       </header>
       <main className="flex-1 overflow-y-auto px-8 pb-8">
         {computers.length === 0 ? (

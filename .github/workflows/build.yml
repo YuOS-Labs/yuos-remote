@@ -3,8 +3,12 @@ name: build
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -42,10 +46,26 @@ jobs:
             "launcher/src-tauri/binaries/yuos-remote-session-${{ matrix.target }}$ext"
       - run: npm ci
         working-directory: launcher
-      - name: Build the launcher and installers
-        run: npx tauri build --target ${{ matrix.target }}
-        working-directory: launcher
-      - uses: actions/upload-artifact@v4
+      # A v* tag publishes a release with the installers and the signed update
+      # (latest.json) that installed apps check; other builds only build.
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: launcher
+          tauriScript: npx tauri
+          args: --target ${{ matrix.target }}
+          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+          releaseName: Yu Remote __VERSION__
+          releaseBody: Download the installer for your computer below. Installed apps update themselves.
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
+      - if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: actions/upload-artifact@v4
         with:
           name: yu-remote-${{ matrix.target }}
           if-no-files-found: error

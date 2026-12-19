@@ -12,7 +12,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton as WinitButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
-use winit::window::{CursorIcon, CustomCursor, Fullscreen, Window, WindowId};
+use winit::window::{CursorIcon, CustomCursor, Fullscreen, Icon, Window, WindowId};
 
 use crate::keys;
 use crate::render::Renderer;
@@ -155,7 +155,14 @@ impl ApplicationHandler<(u64, RdpOutputEvent)> for App {
         if self.window.is_some() {
             return;
         }
-        let mut attributes = Window::default_attributes().with_title(&self.title).with_inner_size(self.size);
+        let icon = Icon::from_rgba(include_bytes!("../icon.rgba").to_vec(), 64, 64).ok();
+        let mut attributes =
+            Window::default_attributes().with_title(&self.title).with_inner_size(self.size).with_window_icon(icon.clone());
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attributes = attributes.with_taskbar_icon(icon);
+        }
         if self.fullscreen {
             attributes = attributes.with_fullscreen(Some(Fullscreen::Borderless(None)));
         }

@@ -1,48 +1,98 @@
 # Yu Remote
 
-Low-latency remote desktop client for Yu OS computers, for Windows and macOS.
+<p align="center">
+  <img src="assets/icon.svg" alt="" width="128">
+</p>
 
-Yu OS serves its desktop over RDP (`yuos-remote-desktop`, listening on the
-computer's loopback address). Yu Remote signs in over SSH, tunnels the RDP
-connection through it and shows the desktop in a native window.
+<p align="center"><strong>Your Yu OS desktop, from anywhere.</strong></p>
 
-## Layout
+<p align="center">
+  <a href="https://github.com/YuOS-Labs/yuos-remote/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/YuOS-Labs/yuos-remote?style=flat-square"></a>
+  <a href="https://github.com/YuOS-Labs/yuos-remote/actions/workflows/build.yml"><img alt="Build" src="https://img.shields.io/github/actions/workflow/status/YuOS-Labs/yuos-remote/build.yml?branch=main&style=flat-square"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-D22128?style=flat-square"></a>
+</p>
 
-| Path | Role |
+<p align="center">
+  <img src="docs/screenshot.png" alt="Yu Remote with three saved Yu OS computers" width="760">
+</p>
+
+Yu Remote opens the desktop of your [Yu OS](https://github.com/YuOS-Labs/Yu-OS)
+computers — a cloud machine, a workstation at home, a computer in the lab — in
+a window on your Mac or PC, and makes it feel like it is right in front of you.
+
+## Download
+
+| Platform | |
 | --- | --- |
-| `session/` | `yuos-remote-session`: one remote desktop window. IronRDP client, OpenH264 decoding, wgpu presentation, keyboard and mouse |
-| `launcher/` | `yuos-remote`: Tauri + React app with the saved computers. Passwords stay in the system keychain; the first SSH host key of a computer is pinned |
+| macOS 11 or later, Apple silicon | [Download for Mac](https://github.com/YuOS-Labs/yuos-remote/releases/latest) (`.dmg`) |
+| Windows 10 or 11, 64-bit | [Download for Windows](https://github.com/YuOS-Labs/yuos-remote/releases/latest) (`-setup.exe`) |
 
-## Latency
+Yu Remote keeps itself up to date. When a new version is out, an **Update**
+button appears in the top-right corner of the app.
 
-- Small changes arrive as lossless Planar bitmaps and larger ones as H.264
-  (Yu OS chooses per frame). Pictures are decoded and converted to RGB with SIMD.
-- Every change is written into a GPU texture as it arrives and presented
-  without waiting for vertical sync.
-- The remote pointer image becomes the native cursor, so pointer motion is
-  local.
-- Keys are sent as PC scancodes from the physical key position on every
-  platform.
+## Get started
 
-## Session window
+1. **On your Yu OS computer**, make sure your account has a password. Remote
+   desktop is part of the Yu OS desktop and is on by default. Cloud machines
+   that were set up with an SSH key only can add a password with
+   `sudo passwd <account>`.
+2. **In Yu Remote**, choose **Add computer** and enter:
+   - **Address** — the computer's IP address or host name, the one you would
+     use in `ssh account@address`
+   - **Account** and **Password** — your account on that computer
+3. **Click the computer** to open its desktop.
 
-```bash
-cargo build --release -p yuos-remote-session
-echo "$PASSWORD" | target/release/yuos-remote-session --host HOST --user USER --ssh
-```
+The first time you open Yu Remote, your system may ask you to confirm it:
 
-`--ssh-host-key SHA256:…` pins the SSH host key printed by an earlier session.
-Ctrl+Alt+Enter toggles full screen.
+- **macOS:** open **System Settings → Privacy & Security** and choose
+  **Open Anyway**.
+- **Windows:** in the SmartScreen message, choose **More info → Run anyway**.
 
-## Launcher
+## Features
 
-```bash
-cd launcher && npm ci
-cargo build --release -p yuos-remote-session
-mkdir -p src-tauri/binaries
-cp ../target/release/yuos-remote-session src-tauri/binaries/yuos-remote-session-$(rustc -vV | sed -n 's/host: //p')
-npx tauri build
-```
+- **Fast.** Typing and other small changes arrive pixel-perfect, large changes
+  arrive as compact video, and every frame appears the moment it arrives. The
+  pointer moves on your own computer, with no round trip.
+- **Secure by default.** Yu Remote connects through SSH, so the computer needs
+  no open remote desktop port. Passwords stay in the macOS Keychain or the
+  Windows Credential Manager, and Yu Remote remembers each computer's identity
+  so another machine can't pose as it.
+- **Fits your window.** The remote desktop takes the size of your window and
+  follows it when you resize it or go full screen.
+- **Picks up where you left off.** Closing the window keeps your desktop
+  running; connect again to return to it. Signing out on the remote desktop
+  ends the session.
+- **Updates itself.**
 
-`.github/workflows/build.yml` builds the macOS (Apple silicon) and Windows
-installers.
+## Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Enter</kbd> | Enter or leave full screen |
+
+Every other key goes to the remote desktop.
+
+## Troubleshooting
+
+**SSH sign-in was refused.** Check the account and password, and that the
+computer accepts password sign-in over SSH.
+
+**The computer's SSH host key changed.** The computer was reinstalled, or the
+address now leads to a different machine. If you expected the change, remove
+the computer and add it again.
+
+**The desktop doesn't open.** On the computer, `yuos-remote-desktop status`
+shows whether remote desktop is running.
+
+**Connecting without SSH.** Turn off **SSH** for the computer in Yu Remote. The
+computer then has to accept remote desktop connections from the network:
+`sudo yuos-remote-desktop enable --public`.
+
+## Contributing
+
+Building, the architecture and the release process are described in
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+Yu Remote is licensed under the [Apache License 2.0](LICENSE).
