@@ -1,6 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+export type Resources = {
+  clipboard: boolean;
+  sound: boolean;
+  microphone: boolean;
+  camera: boolean;
+  location: boolean;
+  windowsKey: boolean;
+};
+
 export type Computer = {
   id: string;
   name: string;
@@ -10,6 +19,8 @@ export type Computer = {
   sshPort: number;
   rdpPort: number;
   sshHostKey?: string | null;
+  /** Asked on the first connection. */
+  resources?: Resources | null;
 };
 
 export type SessionState = "connecting" | "connected" | "closed" | "failed";

@@ -27,6 +27,21 @@ struct Computer {
     rdp_port: u16,
     #[serde(default)]
     ssh_host_key: Option<String>,
+    /// Asked on the first connection.
+    #[serde(default)]
+    resources: Option<Resources>,
+}
+
+/// What the remote desktop may use of this computer.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Resources {
+    clipboard: bool,
+    sound: bool,
+    microphone: bool,
+    camera: bool,
+    location: bool,
+    windows_key: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -135,6 +150,20 @@ fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
         command.args(["--ssh", "--ssh-port", &computer.ssh_port.to_string()]);
         if let Some(key) = &computer.ssh_host_key {
             command.args(["--ssh-host-key", key]);
+        }
+    }
+    if let Some(resources) = &computer.resources {
+        for (allowed, flag) in [
+            (resources.clipboard, "--no-clipboard"),
+            (resources.sound, "--no-sound"),
+            (resources.microphone, "--no-microphone"),
+            (resources.camera, "--no-camera"),
+            (resources.location, "--no-location"),
+            (resources.windows_key, "--no-windows-key"),
+        ] {
+            if !allowed {
+                command.arg(flag);
+            }
         }
     }
     #[cfg(windows)]

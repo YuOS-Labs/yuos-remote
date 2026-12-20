@@ -19,7 +19,7 @@ use std::io::BufRead;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use ironrdp::client::config::{ConfigBuilder, Destination};
+use ironrdp::client::config::{ClipboardType, ConfigBuilder, Destination};
 use ironrdp::client::h264::H264DecoderFactory;
 use ironrdp_egfx::decode::{DecodedFrame, DecoderResult, H264Decoder, OpenH264Decoder, YuvMatrix};
 use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
@@ -27,7 +27,8 @@ use winit::dpi::LogicalSize;
 use winit::event_loop::EventLoop;
 
 const USAGE: &str = "usage: yuos-remote-session --host HOST --user USER [--port 3389] \
-[--ssh [--ssh-port 22] [--ssh-host-key SHA256:...]] [--size WxH] [--fullscreen]  (password on stdin)";
+[--ssh [--ssh-port 22] [--ssh-host-key SHA256:...]] [--size WxH] [--fullscreen] \
+[--no-clipboard] [--no-sound] [--no-microphone] [--no-camera] [--no-location] [--no-windows-key]  (password on stdin)";
 
 struct Options {
     host: String,
@@ -38,6 +39,20 @@ struct Options {
     ssh_host_key: Option<String>,
     size: (f64, f64),
     fullscreen: bool,
+    resources: Resources,
+}
+
+/// What the remote desktop may use of this computer. The camera and the
+/// Windows key are only shared from Windows.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Resources {
+    clipboard: bool,
+    sound: bool,
+    microphone: bool,
+    camera: bool,
+    location: bool,
+    windows_key: bool,
 }
 
 /// OpenH264 converting whole pictures to RGBA with SIMD in BT.709 full range,
@@ -65,6 +80,14 @@ fn options() -> Result<Options> {
         ssh_host_key: None,
         size: (1280.0, 800.0),
         fullscreen: false,
+        resources: Resources {
+            clipboard: true,
+            sound: true,
+            microphone: true,
+            camera: true,
+            location: true,
+            windows_key: true,
+        },
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -82,6 +105,12 @@ fn options() -> Result<Options> {
                 options.size = (width.parse()?, height.parse()?);
             }
             "--fullscreen" => options.fullscreen = true,
+            "--no-clipboard" => options.resources.clipboard = false,
+            "--no-sound" => options.resources.sound = false,
+            "--no-microphone" => options.resources.microphone = false,
+            "--no-camera" => options.resources.camera = false,
+            "--no-location" => options.resources.location = false,
+            "--no-windows-key" => options.resources.windows_key = false,
             _ => bail!("{USAGE}"),
         }
     }
@@ -128,6 +157,7 @@ fn run() -> Result<()> {
 
     let event_loop = EventLoop::<app::Event>::with_user_event().build()?;
     let user = options.user.clone();
+    let resources = options.resources;
     let connect = Box::new(move |width: u16, height: u16, scale: u32| {
         let config = ConfigBuilder::new()
             .with_destination(Destination::new(destination.clone())?)
@@ -157,12 +187,18 @@ fn run() -> Result<()> {
             })))
             // Mouse motion goes out as it happens instead of in batches.
             .with_input_send_interval(Duration::from_millis(1))
+            .with_clipboard(if resources.clipboard { ClipboardType::Enable } else { ClipboardType::Disable })
+            .with_sound(resources.sound)
             // The remote desktop opens the microphone and camera only while an
             // app uses them.
-            .with_audio_capture(true)
-            .with_location_redirection(true);
+            .with_audio_capture(resources.microphone)
+            .with_location_redirection(resources.location);
         #[cfg(windows)]
-        let config = config.with_cameras(ironrdp::client::camera::CameraConfig { redirect_all: true, ..Default::default() });
+        let config = if resources.camera {
+            config.with_cameras(ironrdp::client::camera::CameraConfig { redirect_all: true, ..Default::default() })
+        } else {
+            config
+        };
         config.build()
     });
     let mut app = app::App::new(
@@ -173,6 +209,10 @@ fn run() -> Result<()> {
         event_loop.create_proxy(),
         connect,
     );
+    #[cfg(windows)]
+    {
+        app.windows_key = options.resources.windows_key;
+    }
     event_loop.run_app(&mut app)?;
     if let Some(error) = app.error {
         bail!(error);

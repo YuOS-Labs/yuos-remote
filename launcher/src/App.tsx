@@ -6,6 +6,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { api, type Computer, type SessionState } from "./api";
 import { ComputerCard } from "./components/ComputerCard";
 import { ComputerDialog } from "./components/ComputerDialog";
+import { ConnectDialog } from "./components/ConnectDialog";
 
 type Session = { state: SessionState; error?: string | null };
 
@@ -14,6 +15,7 @@ export function App() {
   const [sessions, setSessions] = useState<Record<string, Session>>({});
   const [editing, setEditing] = useState<Computer | null>(null);
   const [dialog, setDialog] = useState(false);
+  const [asking, setAsking] = useState<Computer | null>(null);
   const [version, setVersion] = useState("");
   const [update, setUpdate] = useState<Update | null>(null);
   const [updating, setUpdating] = useState<string | null>(null);
@@ -48,12 +50,22 @@ export function App() {
   async function connect(computer: Computer) {
     const state = sessions[computer.id]?.state;
     if (state === "connecting" || state === "connected") return;
+    if (!computer.resources) {
+      setAsking(computer);
+      return;
+    }
     setSessions((current) => ({ ...current, [computer.id]: { state: "connecting" } }));
     try {
       await api.connect(computer.id);
     } catch (reason) {
       setSessions((current) => ({ ...current, [computer.id]: { state: "failed", error: String(reason) } }));
     }
+  }
+
+  async function allow(computer: Computer) {
+    setAsking(null);
+    await save(computer, "");
+    await connect(computer);
   }
 
   async function remove(computer: Computer) {
@@ -167,6 +179,7 @@ export function App() {
         )}
       </main>
       <ComputerDialog computer={editing} open={dialog} onClose={() => setDialog(false)} onSave={save} />
+      <ConnectDialog computer={asking} onClose={() => setAsking(null)} onConnect={allow} />
     </div>
   );
 }

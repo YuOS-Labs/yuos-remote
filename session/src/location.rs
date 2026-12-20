@@ -2,7 +2,7 @@
 //! allowed in Settings > Privacy & security > Location. Sent when a
 //! connection starts, then every minute.
 
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use ironrdp::client::rdp::RdpInputSender;
@@ -13,8 +13,9 @@ const INTERVAL: Duration = Duration::from_secs(60);
 /// While the remote desktop is still opening its location channel.
 const RETRY: Duration = Duration::from_secs(3);
 
-/// Sends the location on the newest connection received from `connections`.
-pub fn start(connections: Receiver<RdpInputSender>) {
+/// Sends the location on the newest connection given to the returned sender.
+pub fn start() -> Sender<RdpInputSender> {
+    let (sender, connections) = std::sync::mpsc::channel::<RdpInputSender>();
     std::thread::spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let Ok(locator) = Geolocator::new() else { return };
@@ -24,7 +25,7 @@ pub fn start(connections: Receiver<RdpInputSender>) {
         let mut wait = INTERVAL;
         loop {
             match connections.recv_timeout(wait) {
-                Ok(sender) => input = Some(sender),
+                Ok(connection) => input = Some(connection),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -39,6 +40,7 @@ pub fn start(connections: Receiver<RdpInputSender>) {
             };
         }
     });
+    sender
 }
 
 fn position(locator: &Geolocator) -> Option<(f64, f64, i32)> {

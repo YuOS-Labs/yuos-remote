@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import * as Switch from "@radix-ui/react-switch";
 import type { Computer } from "../api";
+import { ResourceSwitches } from "./Resources";
+import { Toggle } from "./Toggle";
 
 const blank: Computer = { id: "", name: "", host: "", user: "", ssh: true, sshPort: 22, rdpPort: 3389 };
 
@@ -54,7 +55,7 @@ export function ComputerDialog(props: {
         <Dialog.Overlay className="fixed inset-0 bg-ink/20 backdrop-blur-[2px]" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="fixed top-1/2 left-1/2 w-[392px] -translate-x-1/2 -translate-y-1/2 rounded-[18px] bg-white p-6 shadow-[0_24px_64px_rgba(15,21,32,0.18)] outline-none"
+          className="fixed top-1/2 left-1/2 w-[460px] -translate-x-1/2 -translate-y-1/2 rounded-[18px] bg-white p-6 shadow-[0_24px_64px_rgba(15,21,32,0.18)] outline-none"
         >
           <Dialog.Title className="text-[17px] font-semibold tracking-tight">
             {editing ? draft.name || draft.host : "Add computer"}
@@ -94,13 +95,7 @@ export function ComputerDialog(props: {
             />
             <div className="flex items-center gap-3 pt-2">
               <label className="flex flex-1 items-center gap-3 text-[14px]">
-                <Switch.Root
-                  checked={draft.ssh}
-                  onCheckedChange={(ssh) => update({ ssh })}
-                  className="relative h-[22px] w-[38px] shrink-0 rounded-full bg-line transition data-[state=checked]:bg-accent"
-                >
-                  <Switch.Thumb className="block h-[18px] w-[18px] translate-x-[2px] rounded-full bg-white shadow transition data-[state=checked]:translate-x-[18px]" />
-                </Switch.Root>
+                <Toggle checked={draft.ssh} onCheckedChange={(ssh) => update({ ssh })} />
                 SSH
               </label>
               {draft.ssh && (
@@ -121,6 +116,13 @@ export function ComputerDialog(props: {
                 onChange={(event) => update({ rdpPort: Number(event.target.value.replace(/\D/g, "")) || 0 })}
               />
             </div>
+            {draft.resources && (
+              <ResourceSwitches
+                className="mt-4 grid grid-cols-2 gap-x-6 border-t border-line/70 pt-2"
+                value={draft.resources}
+                onChange={(resources) => update({ resources })}
+              />
+            )}
             {error && <p className="text-[13px] text-danger">{error}</p>}
             <div className="flex justify-end gap-2 pt-3">
               <button

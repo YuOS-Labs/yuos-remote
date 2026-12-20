@@ -10,7 +10,10 @@
 | `assets/icon.svg` | App icon source |
 
 The launcher starts the session with the connection on the command line and the
-password on standard input. The session prints `ssh-host-key <fingerprint>` and
+password on standard input. What the computer may not use, asked on the first
+connection and kept with the computer, comes as `--no-clipboard`, `--no-sound`,
+`--no-microphone`, `--no-camera`, `--no-location` and `--no-windows-key`. The
+session prints `ssh-host-key <fingerprint>` and
 `connected` on standard output and errors on standard error; the launcher pins
 the first SSH host key it sees.
 

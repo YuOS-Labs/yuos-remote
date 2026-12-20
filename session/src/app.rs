@@ -60,9 +60,13 @@ pub struct App {
     scroll: (f64, f64),
     #[cfg(any(windows, target_os = "macos"))]
     clipboard: Option<Clipboard>,
-    /// Each connection's input, for the location thread.
+    /// Each connection's input, for the location thread, which starts with
+    /// the first connection that shares the location.
     #[cfg(windows)]
-    location: std::sync::mpsc::Sender<RdpInputSender>,
+    location: Option<std::sync::mpsc::Sender<RdpInputSender>>,
+    /// Take the keys Windows would keep for itself to the remote desktop.
+    #[cfg(windows)]
+    pub windows_key: bool,
     pub error: Option<String>,
 }
 
@@ -96,11 +100,9 @@ impl App {
             #[cfg(any(windows, target_os = "macos"))]
             clipboard: None,
             #[cfg(windows)]
-            location: {
-                let (sender, receiver) = std::sync::mpsc::channel();
-                crate::location::start(receiver);
-                sender
-            },
+            location: None,
+            #[cfg(windows)]
+            windows_key: true,
             error: None,
         }
     }
@@ -142,6 +144,10 @@ impl App {
         let requested = Self::desktop_size(window);
         let (width, height, scale) = requested;
         let config = (self.connect)(width, height, scale)?;
+        #[cfg(any(windows, target_os = "macos"))]
+        let share_clipboard = matches!(config.channels().clipboard, ironrdp::client::config::ClipboardType::Enable);
+        #[cfg(windows)]
+        let share_location = config.channels().location;
         if let Some(input) = self.input.take() {
             let _ = input.try_send(RdpInputEvent::Close);
         }
@@ -152,21 +158,27 @@ impl App {
         #[cfg(any(windows, target_os = "macos"))]
         let client = {
             self.clipboard = None;
-            match Clipboard::new(ClipboardProxy(client.input_sender())) {
-                Ok(clipboard) => {
-                    let factory = clipboard.backend_factory();
-                    self.clipboard = Some(clipboard);
-                    client.with_cliprdr_backend_factory(factory)
+            if share_clipboard {
+                match Clipboard::new(ClipboardProxy(client.input_sender())) {
+                    Ok(clipboard) => {
+                        let factory = clipboard.backend_factory();
+                        self.clipboard = Some(clipboard);
+                        client.with_cliprdr_backend_factory(factory)
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "the clipboard is not shared");
+                        client
+                    }
                 }
-                Err(error) => {
-                    tracing::warn!(%error, "the clipboard is not shared");
-                    client
-                }
+            } else {
+                client
             }
         };
         self.input = Some(client.input_sender());
         #[cfg(windows)]
-        let _ = self.location.send(client.input_sender());
+        if share_location {
+            let _ = self.location.get_or_insert_with(crate::location::start).send(client.input_sender());
+        }
         let (proxy, generation) = (self.proxy.clone(), self.generation);
         self.runtime.spawn(async move {
             while let Some(event) = receiver.recv().await {
@@ -237,7 +249,7 @@ impl ApplicationHandler<Event> for App {
             return self.fail(event_loop, format!("{error:#}"));
         }
         #[cfg(windows)]
-        {
+        if self.windows_key {
             use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
             if let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|handle| handle.as_raw()) {
                 let proxy = self.proxy.clone();

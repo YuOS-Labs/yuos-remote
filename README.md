@@ -65,6 +65,8 @@ The first time you open Yu Remote, your system may ask you to confirm it:
   uses them.
 - **Location.** On Windows, the remote desktop's time zone and weather follow
   where you are.
+- **You choose what it uses.** The first time you open a computer, Yu Remote
+  asks which of these it may use; change your choice any time with **Edit**.
 - **Fits your window.** The remote desktop takes the size of your window and
   follows it when you resize it or go full screen.
 - **Picks up where you left off.** Closing the window keeps your desktop
@@ -81,8 +83,8 @@ The first time you open Yu Remote, your system may ask you to confirm it:
 Every other key goes to the remote desktop. On Windows that includes the
 <kbd>Win</kbd> key and its shortcuts, <kbd>Alt</kbd> + <kbd>Tab</kbd>,
 <kbd>Alt</kbd> + <kbd>Esc</kbd> and <kbd>Ctrl</kbd> + <kbd>Esc</kbd> while the
-remote window is in front. <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Del</kbd>
-stays with your PC.
+remote window is in front, unless **Windows key** is turned off for the
+computer. <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Del</kbd> stays with your PC.
 
 ## Troubleshooting
 
