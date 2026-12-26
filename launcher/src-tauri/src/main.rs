@@ -3,10 +3,13 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::collections::HashSet;
+#[cfg(test)]
+mod host_key_tests;
+
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -52,10 +55,54 @@ struct SessionEvent {
     message: Option<String>,
 }
 
+enum HostKeyStep {
+    SendPassword,
+    Ask,
+    Refuse,
+}
+
+fn host_key_step(stored: Option<&str>, seen: &str) -> HostKeyStep {
+    let valid = seen.strip_prefix("SHA256:").is_some_and(|key| {
+        !key.is_empty() && key.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+    });
+    if !valid {
+        return HostKeyStep::Refuse;
+    }
+    match stored {
+        None => HostKeyStep::Ask,
+        Some(key) if key == seen => HostKeyStep::SendPassword,
+        Some(_) => HostKeyStep::Refuse,
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct HostKeyEvent<'a> {
+    id: &'a str,
+    name: &'a str,
+    user: &'a str,
+    host: &'a str,
+    fingerprint: &'a str,
+}
+
+struct PendingKey {
+    host: String,
+    port: u16,
+    fingerprint: String,
+    input: ChildStdin,
+    password: String,
+}
+
+enum Session {
+    Running,
+    Pending(PendingKey),
+    Cancelled,
+    Failed(String),
+}
+
 struct Launcher {
     file: PathBuf,
     computers: Mutex<Vec<Computer>>,
-    open: Mutex<HashSet<String>>,
+    open: Mutex<HashMap<String, Session>>,
 }
 
 impl Launcher {
@@ -64,6 +111,29 @@ impl Launcher {
         let temporary = self.file.with_extension("json.tmp");
         std::fs::write(&temporary, json).map_err(|error| error.to_string())?;
         std::fs::rename(&temporary, &self.file).map_err(|error| error.to_string())
+    }
+
+    fn confirm(&self, id: &str, fingerprint: String, mut pending: PendingKey) -> Result<(), String> {
+        if fingerprint != pending.fingerprint {
+            return Err("The SSH host key does not match the one awaiting confirmation.".into());
+        }
+        let mut computers = self.computers.lock().unwrap();
+        let index = computers.iter().position(|computer| computer.id == id).ok_or("This computer was removed.")?;
+        let computer = &mut computers[index];
+        if !computer.ssh
+            || computer.host != pending.host
+            || computer.ssh_port != pending.port
+            || computer.ssh_host_key.is_some()
+        {
+            return Err("The SSH settings changed. Connect again to verify the host key.".into());
+        }
+        computer.ssh_host_key = Some(fingerprint);
+        if let Err(error) = self.store(&computers) {
+            computers[index].ssh_host_key = None;
+            return Err(format!("Could not save the SSH host key: {error}"));
+        }
+        writeln!(pending.input, "trust {}\n{}", pending.fingerprint, pending.password)
+            .map_err(|error| format!("Could not write to the session: {error}"))
     }
 }
 
@@ -127,14 +197,71 @@ fn connect(app: AppHandle, launcher: State<'_, Launcher>, id: String) -> Result<
         .find(|computer| computer.id == id)
         .cloned()
         .ok_or("This computer was removed.")?;
-    if !launcher.open.lock().unwrap().insert(id.clone()) {
-        return Ok(());
+    {
+        let mut open = launcher.open.lock().unwrap();
+        if open.contains_key(&id) {
+            return Ok(());
+        }
+        open.insert(id.clone(), Session::Running);
     }
     let result = start(&app, &computer);
     if result.is_err() {
         launcher.open.lock().unwrap().remove(&id);
     }
     result
+}
+
+#[tauri::command]
+fn trust(launcher: State<'_, Launcher>, id: String, fingerprint: String, accept: bool) -> Result<(), String> {
+    let mut open = launcher.open.lock().unwrap();
+    let not_waiting = "This computer is not waiting for SSH host key confirmation.";
+    let session = open.get_mut(&id).ok_or(not_waiting)?;
+    let previous = std::mem::replace(session, Session::Running);
+    let Session::Pending(pending) = previous else {
+        *session = previous;
+        return Err(not_waiting.into());
+    };
+    if !accept {
+        *session = Session::Cancelled;
+        return Ok(());
+    }
+    if let Err(error) = launcher.confirm(&id, fingerprint, pending) {
+        *session = Session::Failed(error.clone());
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn handle_host_key(
+    app: &AppHandle,
+    computer: &Computer,
+    key: &str,
+    mut input: ChildStdin,
+    password: String,
+) -> Result<(), String> {
+    match host_key_step(computer.ssh_host_key.as_deref(), key) {
+        HostKeyStep::SendPassword => writeln!(input, "{password}").map_err(|error| error.to_string()),
+        HostKeyStep::Refuse => Err("The computer's SSH host key is invalid or has changed.".into()),
+        HostKeyStep::Ask => {
+            let pending = PendingKey {
+                host: computer.host.clone(),
+                port: computer.ssh_port,
+                fingerprint: key.to_owned(),
+                input,
+                password,
+            };
+            let launcher = app.state::<Launcher>();
+            launcher.open.lock().unwrap().insert(computer.id.clone(), Session::Pending(pending));
+            let event = HostKeyEvent {
+                id: &computer.id,
+                name: &computer.name,
+                user: &computer.user,
+                host: &computer.host,
+                fingerprint: key,
+            };
+            app.emit("host-key", event).map_err(|_| "Could not ask for SSH host key confirmation.".to_owned())
+        }
+    }
 }
 
 fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
@@ -178,12 +305,13 @@ fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("Could not start the session: {error}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or("no session input")?
-        .write_all(format!("{password}\n").as_bytes())
-        .map_err(|error| error.to_string())?;
+    let mut input = child.stdin.take().ok_or("no session input")?;
+    let mut credentials = if computer.ssh {
+        Some((input, password))
+    } else {
+        writeln!(input, "{password}").map_err(|error| error.to_string())?;
+        None
+    };
 
     let emit = {
         let app = app.clone();
@@ -204,18 +332,29 @@ fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
             .last()
     });
     let app = app.clone();
-    let id = computer.id.clone();
+    let computer = computer.clone();
     std::thread::spawn(move || {
+        let launcher = app.state::<Launcher>();
+        let id = &computer.id;
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if line == "connected" {
                 emit("connected", None);
             } else if let Some(key) = line.strip_prefix("ssh-host-key ") {
-                remember_host_key(&app, &id, key);
+                let Some((input, password)) = credentials.take() else { continue };
+                if let Err(error) = handle_host_key(&app, &computer, key, input, password) {
+                    launcher.open.lock().unwrap().insert(id.clone(), Session::Failed(error));
+                }
             }
         }
+        drop(credentials);
         let status = child.wait();
+        let session = launcher.open.lock().unwrap().remove(id);
         let error = errors.join().ok().flatten();
-        app.state::<Launcher>().open.lock().unwrap().remove(&id);
+        match session {
+            Some(Session::Cancelled) => return emit("closed", None),
+            Some(Session::Failed(reason)) => return emit("failed", Some(reason)),
+            _ => {}
+        }
         match (status, error) {
             (Ok(status), _) if status.success() => emit("closed", None),
             (_, Some(error)) => emit("failed", Some(error)),
@@ -224,16 +363,6 @@ fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
         }
     });
     Ok(())
-}
-
-/// The first host key seen for a computer is trusted from then on.
-fn remember_host_key(app: &AppHandle, id: &str, key: &str) {
-    let launcher = app.state::<Launcher>();
-    let mut computers = launcher.computers.lock().unwrap();
-    if let Some(computer) = computers.iter_mut().find(|computer| computer.id == id && computer.ssh_host_key.is_none()) {
-        computer.ssh_host_key = Some(key.to_owned());
-        let _ = launcher.store(&computers);
-    }
 }
 
 fn main() {
@@ -251,7 +380,7 @@ fn main() {
             app.manage(Launcher { file, computers: Mutex::new(computers), open: Mutex::default() });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![list, save, remove, connect])
+        .invoke_handler(tauri::generate_handler![list, save, remove, connect, trust])
         .run(tauri::generate_context!())
         .expect("Yu Remote failed to start");
 }

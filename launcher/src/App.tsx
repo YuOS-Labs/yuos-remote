@@ -3,10 +3,11 @@ import { Plus } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { api, type Computer, type SessionState } from "./api";
+import { api, type Computer, type HostKeyEvent, type SessionState } from "./api";
 import { ComputerCard } from "./components/ComputerCard";
 import { ComputerDialog } from "./components/ComputerDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
+import { HostKeyDialog } from "./components/HostKeyDialog";
 
 type Session = { state: SessionState; error?: string | null };
 
@@ -16,19 +17,29 @@ export function App() {
   const [editing, setEditing] = useState<Computer | null>(null);
   const [dialog, setDialog] = useState(false);
   const [asking, setAsking] = useState<Computer | null>(null);
+  const [hostKeys, setHostKeys] = useState<HostKeyEvent[]>([]);
+  const [trustError, setTrustError] = useState<string | null>(null);
   const [version, setVersion] = useState("");
   const [update, setUpdate] = useState<Update | null>(null);
   const [updating, setUpdating] = useState<string | null>(null);
 
   useEffect(() => {
-    api.list().then(setComputers);
     getVersion().then(setVersion);
     check().then(setUpdate).catch(() => {});
-    const unlisten = api.onSession(({ id, state, message }) =>
-      setSessions((current) => ({ ...current, [id]: { state, error: message } })),
-    );
+    const unlisten = api.onSession(({ id, state, message }) => {
+      setSessions((current) => ({ ...current, [id]: { state, error: message } }));
+      if (state === "closed" || state === "failed") {
+        setHostKeys((current) => current.filter((key) => key.id !== id));
+      }
+    });
+    const unlistenKeys = api.onHostKey((key) => {
+      setHostKeys((current) => [...current, key]);
+    });
+    // Both listeners must be ready before a computer can be opened.
+    Promise.all([unlisten, unlistenKeys]).then(() => api.list()).then(setComputers);
     return () => {
       unlisten.then((stop) => stop());
+      unlistenKeys.then((stop) => stop());
     };
   }, []);
 
@@ -50,6 +61,7 @@ export function App() {
   async function connect(computer: Computer) {
     const state = sessions[computer.id]?.state;
     if (state === "connecting" || state === "connected") return;
+    setTrustError(null);
     if (!computer.resources) {
       setAsking(computer);
       return;
@@ -66,6 +78,19 @@ export function App() {
     setAsking(null);
     await save(computer, "");
     await connect(computer);
+  }
+
+  async function trust(key: HostKeyEvent, accept: boolean) {
+    setHostKeys((current) => current.filter((item) => item !== key));
+    try {
+      await api.trust(key.id, key.fingerprint, accept);
+    } catch (reason) {
+      // The computer may have been removed while SSH was connecting.
+      if (!computers?.some((computer) => computer.id === key.id)) {
+        setTrustError(`${key.name}: ${String(reason)}`);
+      }
+      setSessions((current) => ({ ...current, [key.id]: { state: "failed", error: String(reason) } }));
+    }
   }
 
   async function remove(computer: Computer) {
@@ -108,6 +133,7 @@ export function App() {
   }
 
   if (!computers) return null;
+  const hostKey = hostKeys[0];
 
   return (
     <div className="flex h-full flex-col">
@@ -149,6 +175,7 @@ export function App() {
         </div>
       </header>
       <main className="flex-1 overflow-y-auto px-8 pb-8">
+        {trustError && <p role="alert" className="mb-4 text-[13px] text-danger">{trustError}</p>}
         {computers.length === 0 ? (
           <div className="grid h-full place-items-center pb-16">
             <button
@@ -180,6 +207,9 @@ export function App() {
       </main>
       <ComputerDialog computer={editing} open={dialog} onClose={() => setDialog(false)} onSave={save} />
       <ConnectDialog computer={asking} onClose={() => setAsking(null)} onConnect={allow} />
+      {hostKey && !dialog && !asking && (
+        <HostKeyDialog key={hostKey.id} request={hostKey} onAnswer={(accept) => trust(hostKey, accept)} />
+      )}
     </div>
   );
 }

@@ -27,11 +27,16 @@ export type SessionState = "connecting" | "connected" | "closed" | "failed";
 
 export type SessionEvent = { id: string; state: SessionState; message?: string | null };
 
+export type HostKeyEvent = Pick<Computer, "id" | "name" | "user" | "host"> & { fingerprint: string };
+
 export const api = {
   list: () => invoke<Computer[]>("list"),
   save: (computer: Computer, password: string) => invoke<Computer>("save", { computer, password }),
   remove: (id: string) => invoke<void>("remove", { id }),
   connect: (id: string) => invoke<void>("connect", { id }),
+  trust: (id: string, fingerprint: string, accept: boolean) => invoke<void>("trust", { id, fingerprint, accept }),
+  onHostKey: (handler: (event: HostKeyEvent) => void) =>
+    listen<HostKeyEvent>("host-key", (event) => handler(event.payload)),
   onSession: (handler: (event: SessionEvent) => void) =>
     listen<SessionEvent>("session", (event) => handler(event.payload)),
 };
