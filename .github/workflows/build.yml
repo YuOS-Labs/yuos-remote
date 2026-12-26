@@ -8,10 +8,12 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  # Build unsigned installers for main, pull requests and manual runs.
   build:
+    if: github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
       matrix:
@@ -22,18 +24,19 @@ jobs:
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: launcher/package-lock.json
       # OpenH264 and aws-lc assemble their x86 code with NASM.
       - if: runner.os == 'Windows'
-        uses: ilammy/setup-nasm@v1
+        uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b # v1
       - name: Build the session window
         run: cargo build --release --locked -p yuos-remote-session --target ${{ matrix.target }}
       - name: Stage the session window for the launcher bundle
@@ -46,9 +49,60 @@ jobs:
             "launcher/src-tauri/binaries/yuos-remote-session-${{ matrix.target }}$ext"
       - run: npm ci
         working-directory: launcher
-      # A v* tag publishes a release with the installers and the signed update
-      # (latest.json) that installed apps check; other builds only build.
-      - uses: tauri-apps/tauri-action@v0
+      - name: Build the launcher installers without updater artifacts
+        run: npx tauri build --target ${{ matrix.target }} --config src-tauri/tauri.ci.conf.json
+        working-directory: launcher
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: yu-remote-${{ matrix.target }}
+          if-no-files-found: error
+          path: |
+            target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            target/${{ matrix.target }}/release/bundle/msi/*.msi
+            target/${{ matrix.target }}/release/bundle/nsis/*.exe
+
+  # Only v* tags publish installers, signed updates and latest.json.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    environment: release
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: launcher/package-lock.json
+      # OpenH264 and aws-lc assemble their x86 code with NASM.
+      - if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b # v1
+      - name: Build the session window
+        run: cargo build --release --locked -p yuos-remote-session --target ${{ matrix.target }}
+      - name: Stage the session window for the launcher bundle
+        shell: bash
+        run: |
+          ext=""
+          if [ "$RUNNER_OS" = Windows ]; then ext=".exe"; fi
+          mkdir -p launcher/src-tauri/binaries
+          cp "target/${{ matrix.target }}/release/yuos-remote-session$ext" \
+            "launcher/src-tauri/binaries/yuos-remote-session-${{ matrix.target }}$ext"
+      - run: npm ci
+        working-directory: launcher
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -57,19 +111,10 @@ jobs:
           projectPath: launcher
           tauriScript: npx tauri
           args: --target ${{ matrix.target }}
-          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+          tagName: ${{ github.ref_name }}
           releaseName: Yu Remote __VERSION__
           releaseBody: Download the installer for your computer below. Installed apps update themselves.
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
           updaterJsonPreferNsis: true
-      - if: "!startsWith(github.ref, 'refs/tags/v')"
-        uses: actions/upload-artifact@v4
-        with:
-          name: yu-remote-${{ matrix.target }}
-          if-no-files-found: error
-          path: |
-            target/${{ matrix.target }}/release/bundle/dmg/*.dmg
-            target/${{ matrix.target }}/release/bundle/msi/*.msi
-            target/${{ matrix.target }}/release/bundle/nsis/*.exe

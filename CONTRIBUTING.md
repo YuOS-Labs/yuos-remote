@@ -60,12 +60,19 @@ echo "$PASSWORD" | target/release/yuos-remote-session --host HOST --user USER --
 
 ## Releases
 
-Every push builds the macOS (Apple silicon) and Windows installers in
-`.github/workflows/build.yml`. Pushing a `v*` tag publishes them as a GitHub
-release together with the signed update (`latest.json`) that installed apps
-check. Bump the version in `Cargo.toml`, `launcher/package.json` and
-`launcher/src-tauri/tauri.conf.json` first.
+On pushes to `main` and pull requests, `.github/workflows/build.yml` builds
+unsigned macOS (Apple silicon) and Windows installers without update packages.
+Pushing a `v*` tag publishes the installers, signed updates and `latest.json`
+as a GitHub release. Bump the version in `Cargo.toml`, `launcher/package.json`
+and `launcher/src-tauri/tauri.conf.json` first. Installed apps check
+`latest.json` and only accept updates signed with the key whose public half
+is in `tauri.conf.json`.
 
-Updates are signed with the key in the `TAURI_SIGNING_PRIVATE_KEY` and
-`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets; its public half is in
-`tauri.conf.json`. Apps only install updates signed with that key.
+The repository owner must complete these steps in GitHub settings before
+publishing a release. The workflow cannot configure these settings.
+
+1. Create a `release` environment, add required reviewers and restrict
+   deployments to tags matching `v*`.
+2. Store the signing key and its password as environment secrets named
+   `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+3. Delete any repository secrets with the same names.
