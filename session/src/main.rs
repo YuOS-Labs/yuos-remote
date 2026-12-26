@@ -144,9 +144,10 @@ fn main() {
             tracing_subscriber::EnvFilter::try_from_env("YUOS_REMOTE_LOG").unwrap_or_else(|_| "warn".into()),
         )
         .with_writer(std::io::stderr)
+        .log_internal_errors(false)
         .init();
     if let Err(error) = run() {
-        eprintln!("error: {error:#}");
+        let _ = writeln!(std::io::stderr(), "error: {error:#}");
         std::process::exit(1);
     }
 }

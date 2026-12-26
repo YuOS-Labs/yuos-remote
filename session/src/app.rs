@@ -434,7 +434,11 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             RdpOutputEvent::DesktopSize(size) => self.desktop = (u32::from(size.width), u32::from(size.height)),
-            RdpOutputEvent::Connected => println!("connected"),
+            RdpOutputEvent::Connected => {
+                let mut stdout = std::io::stdout().lock();
+                let _ = writeln!(stdout, "connected");
+                let _ = stdout.flush();
+            }
             RdpOutputEvent::PointerHidden => {
                 if let Some(window) = &self.window {
                     window.set_cursor_visible(false);
