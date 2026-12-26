@@ -3,6 +3,7 @@
 //! desktop instead, as in Windows App.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -12,8 +13,34 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     LLKHF_EXTENDED, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 
+/// Keys whose press was withheld from Windows and has not been handed back.
+#[derive(Default)]
+pub(crate) struct Taken {
+    keys: BTreeSet<u16>,
+}
+
+impl Taken {
+    /// Return true to forward this event to the remote desktop and suppress it locally.
+    pub(crate) fn takes(&mut self, key: u16, pressed: bool, wanted: bool, held_locally: bool) -> bool {
+        if !pressed {
+            return self.keys.remove(&key);
+        }
+        // A repeat must not take a key whose press Windows already saw.
+        if held_locally && !self.keys.contains(&key) {
+            return false;
+        }
+        if wanted {
+            self.keys.insert(key);
+        } else {
+            self.keys.remove(&key);
+        }
+        wanted
+    }
+}
+
 thread_local! {
     static TARGET: RefCell<Option<(isize, Box<dyn Fn(u16, bool)>)>> = const { RefCell::new(None) };
+    static TAKEN: RefCell<Taken> = RefCell::new(Taken::default());
 }
 
 /// Capture for the window `hwnd`; `send` gets each key's scancode and whether
@@ -32,14 +59,22 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     if code == HC_ACTION as i32 {
         let key = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
         let vk = key.vkCode as u16;
-        let alt = key.flags & LLKHF_ALTDOWN != 0;
-        let ctrl = unsafe { GetAsyncKeyState(i32::from(VK_CONTROL)) } < 0;
-        if vk == VK_LWIN || vk == VK_RWIN || (vk == VK_TAB && alt) || (vk == VK_ESCAPE && (alt || ctrl)) {
+        if matches!(vk, VK_LWIN | VK_RWIN | VK_TAB | VK_ESCAPE) {
+            let pressed = matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            let alt = key.flags & LLKHF_ALTDOWN != 0;
+            let ctrl = vk == VK_ESCAPE && unsafe { GetAsyncKeyState(i32::from(VK_CONTROL)) } < 0;
+            let shortcut = vk == VK_LWIN || vk == VK_RWIN || (vk == VK_TAB && alt) || (vk == VK_ESCAPE && (alt || ctrl));
             let foreground = unsafe { GetForegroundWindow() } as isize;
+            // The low-level hook runs before Windows updates the asynchronous key state.
+            let held_locally = unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
             let sent = TARGET.with(|target| match &*target.borrow() {
-                Some((hwnd, send)) if *hwnd == foreground => {
+                Some((hwnd, send)) => {
+                    let wanted = shortcut && *hwnd == foreground;
+                    if !TAKEN.with(|taken| taken.borrow_mut().takes(vk, pressed, wanted, held_locally)) {
+                        return false;
+                    }
                     let extended = if key.flags & LLKHF_EXTENDED != 0 { 0xE000 } else { 0 };
-                    send(key.scanCode as u16 | extended, matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN));
+                    send(key.scanCode as u16 | extended, pressed);
                     true
                 }
                 _ => false,

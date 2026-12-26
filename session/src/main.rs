@@ -13,6 +13,8 @@
 mod app;
 #[cfg(windows)]
 mod capture;
+#[cfg(all(test, windows))]
+mod capture_tests;
 #[cfg(test)]
 mod certificate_tests;
 #[cfg(test)]
