@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import type { HostKeyEvent } from "../api";
 
@@ -6,6 +7,14 @@ export function HostKeyDialog(props: {
   onAnswer: (accept: boolean) => void;
 }) {
   const { name, user, host, fingerprint } = props.request;
+  const [canTrust, setCanTrust] = useState(false);
+
+  // App mounts a new dialog for each computer. A double-click on the
+  // previous prompt must never confirm the next key in the queue.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setCanTrust(true), 1000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   return (
     <Dialog.Root open onOpenChange={(open) => !open && props.onAnswer(false)}>
@@ -39,8 +48,9 @@ export function HostKeyDialog(props: {
             </button>
             <button
               type="button"
+              disabled={!canTrust}
               onClick={() => props.onAnswer(true)}
-              className="h-9 rounded-[10px] bg-accent px-4 text-[14px] font-medium text-white outline-none transition hover:bg-accent-strong focus-visible:ring-3 focus-visible:ring-accent/25"
+              className="h-9 rounded-[10px] bg-accent px-4 text-[14px] font-medium text-white outline-none transition enabled:hover:bg-accent-strong focus-visible:ring-3 focus-visible:ring-accent/25 disabled:opacity-40"
             >
               Trust and connect
             </button>
