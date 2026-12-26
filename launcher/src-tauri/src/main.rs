@@ -733,6 +733,14 @@ fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
 
 fn main() {
     tauri::Builder::default()
+        // Register first so a second launcher exits before opening a window or reading computers.json.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
