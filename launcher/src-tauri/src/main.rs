@@ -351,10 +351,8 @@ impl Launcher {
         self.store(&updated)?;
         if !password.is_empty() {
             if let Err(error) = passwords.set(&computer.id, password) {
-                // If rollback fails, keep the last list successfully written to disk.
-                if self.store(&computers).is_err() {
-                    *computers = updated;
-                }
+                // Even if rollback fails, keep the list the user sees so a retry cannot add a duplicate.
+                let _ = self.store(&computers);
                 return Err(error);
             }
         }
