@@ -50,6 +50,9 @@ jobs:
       - run: npm ci
         working-directory: launcher
       - name: Build the launcher installers without updater artifacts
+        env:
+          # Match tauri-action so CI preserves the DMG window and icon layout.
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
         run: npx tauri build --target ${{ matrix.target }} --config src-tauri/tauri.ci.conf.json
         working-directory: launcher
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
