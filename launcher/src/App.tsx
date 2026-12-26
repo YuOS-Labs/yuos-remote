@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Plus } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -14,6 +14,8 @@ const reconnectGuardMs = 600;
 
 export function App() {
   const [computers, setComputers] = useState<Computer[] | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const noticeRequested = useRef(false);
   const [sessions, setSessions] = useState<Record<string, Session>>({});
   const reconnectAfter = useRef(new Map<string, number>());
   const [editing, setEditing] = useState<Computer | null>(null);
@@ -26,6 +28,10 @@ export function App() {
   const [updating, setUpdating] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!noticeRequested.current) {
+      noticeRequested.current = true;
+      api.notice().then(setNotice).catch(() => {});
+    }
     getVersion().then(setVersion);
     check().then(setUpdate).catch(() => {});
     const unlisten = api.onSession(({ id, state, message }) => {
@@ -197,10 +203,23 @@ export function App() {
           )}
         </div>
       </header>
-      <main className="flex-1 overflow-y-auto px-8 pb-8">
+      <main className="flex flex-1 flex-col overflow-y-auto px-8 pb-8">
+        {notice !== null && (
+          <div role="alert" className="mb-4 flex items-start gap-3 rounded-[10px] bg-danger/5 px-4 py-3 text-danger">
+            <p className="min-w-0 flex-1 text-[13px] wrap-anywhere whitespace-pre-wrap select-text">{notice}</p>
+            <button
+              type="button"
+              aria-label="Dismiss"
+              onClick={() => setNotice(null)}
+              className="grid h-6 w-6 shrink-0 place-items-center rounded-md transition hover:bg-danger/10"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
         {trustError && <p role="alert" className="mb-4 text-[13px] text-danger">{trustError}</p>}
         {computers.length === 0 ? (
-          <div className="grid h-full place-items-center pb-16">
+          <div className="grid flex-1 place-items-center pb-16">
             <button
               onClick={() => open(null)}
               className="flex flex-col items-center gap-5 rounded-[18px] px-10 py-8 transition hover:bg-white/70"

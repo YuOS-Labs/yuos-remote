@@ -8,11 +8,13 @@ mod certificate_tests;
 #[cfg(test)]
 mod host_key_tests;
 #[cfg(test)]
+mod list_tests;
+#[cfg(test)]
 mod request_tests;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Mutex;
 
@@ -185,14 +187,128 @@ impl Session {
     }
 }
 
+// std::fs::rename can replace another list between a name check and the move.
+#[cfg(windows)]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+
+    let wide = |path: &Path| {
+        let mut units: Vec<_> = path.as_os_str().encode_wide().collect();
+        if units.contains(&0) {
+            return Err(std::io::ErrorKind::InvalidInput);
+        }
+        units.push(0);
+        Ok(units)
+    };
+    let (from, to) = (wide(from)?, wide(to)?);
+    // Both terminated buffers live through the call. Omit MOVEFILE_REPLACE_EXISTING.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::ffi::{CString, c_char};
+    use std::os::unix::ffi::OsStrExt;
+
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    // Both C strings live through the rename.
+    #[cfg(target_os = "macos")]
+    let result = {
+        unsafe extern "C" {
+            fn renamex_np(from: *const c_char, to: *const c_char, flags: u32) -> i32;
+        }
+        const RENAME_EXCL: u32 = 4;
+        unsafe { renamex_np(from.as_ptr(), to.as_ptr(), RENAME_EXCL) }
+    };
+    #[cfg(target_os = "linux")]
+    let result = {
+        unsafe extern "C" {
+            fn renameat2(fd: i32, from: *const c_char, dest_fd: i32, to: *const c_char, flags: u32) -> i32;
+        }
+        const AT_FDCWD: i32 = -100;
+        const RENAME_NOREPLACE: u32 = 1;
+        unsafe { renameat2(AT_FDCWD, from.as_ptr(), AT_FDCWD, to.as_ptr(), RENAME_NOREPLACE) }
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn rename_exclusive(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+fn keep_list(file: &Path) -> std::io::Result<PathBuf> {
+    for number in 1..=u64::MAX {
+        let kept = file.with_file_name(format!("computers-{number}.json"));
+        match rename_exclusive(file, &kept) {
+            Ok(()) => return Ok(kept),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+enum ListStatus {
+    Ready,
+    Kept(PathBuf),
+    SavingDisabled,
+}
+
 struct Launcher {
     file: PathBuf,
     computers: Mutex<Vec<Computer>>,
     open: Mutex<HashMap<String, Session>>,
+    list_status: ListStatus,
 }
 
 impl Launcher {
+    fn read(file: PathBuf) -> Self {
+        let computers = match std::fs::read(&file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+            Err(_) => None,
+        };
+        let (computers, list_status) = match computers {
+            Some(list) => (list, ListStatus::Ready),
+            None => match keep_list(&file) {
+                Ok(kept) => (Vec::new(), ListStatus::Kept(kept)),
+                Err(_) => (Vec::new(), ListStatus::SavingDisabled),
+            },
+        };
+        Self { file, computers: Mutex::new(computers), open: Mutex::default(), list_status }
+    }
+
+    fn notice(&self) -> Option<String> {
+        match &self.list_status {
+            ListStatus::Ready => None,
+            ListStatus::Kept(path) => Some(format!(
+                "Could not read your saved computers. The original list was moved to {}",
+                path.display()
+            )),
+            ListStatus::SavingDisabled => Some(format!(
+                "Could not read your saved computers or move the original list. Changes will not be saved until you restart Yu Remote. The list is still at {}",
+                self.file.display()
+            )),
+        }
+    }
+
     fn store(&self, computers: &[Computer]) -> Result<(), String> {
+        if matches!(self.list_status, ListStatus::SavingDisabled) {
+            return Err("Could not save changes because the original list could not be read or moved.".into());
+        }
         let json = serde_json::to_vec_pretty(computers).map_err(|error| error.to_string())?;
         let temporary = self.file.with_extension("json.tmp");
         std::fs::write(&temporary, json).map_err(|error| error.to_string())?;
@@ -249,6 +365,11 @@ fn keychain(id: &str) -> Result<keyring::Entry, String> {
 #[tauri::command]
 fn list(launcher: State<'_, Launcher>) -> Vec<Computer> {
     launcher.computers.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn notice(launcher: State<'_, Launcher>) -> Option<String> {
+    launcher.notice()
 }
 
 /// Add or update a computer. An empty password keeps the stored one.
@@ -579,14 +700,10 @@ fn main() {
             let dir = app.path().app_config_dir()?;
             std::fs::create_dir_all(&dir)?;
             let file = dir.join("computers.json");
-            let computers = std::fs::read(&file)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default();
-            app.manage(Launcher { file, computers: Mutex::new(computers), open: Mutex::default() });
+            app.manage(Launcher::read(file));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![list, save, remove, connect, disconnect, trust])
+        .invoke_handler(tauri::generate_handler![list, notice, save, remove, connect, disconnect, trust])
         .run(tauri::generate_context!())
         .expect("Yu Remote failed to start");
 }

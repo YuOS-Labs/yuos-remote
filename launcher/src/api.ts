@@ -36,6 +36,7 @@ export type TrustRequest =
 
 export const api = {
   list: () => invoke<Computer[]>("list"),
+  notice: () => invoke<string | null>("notice"),
   save: (computer: Computer, password: string) => invoke<Computer>("save", { computer, password }),
   remove: (id: string) => invoke<void>("remove", { id }),
   connect: (id: string) => invoke<void>("connect", { id }),
