@@ -3,7 +3,8 @@
 //! `takes(key, pressed, wanted, held_locally)`: `wanted` says that the session
 //! window is in front and the key (or its combination) is one the remote
 //! desktop captures. `held_locally` says that the local system already has
-//! the key down, so it saw the press and has to see the release.
+//! the key down, so it saw a press and has to see the release. A press kept
+//! from the local system does not count: it never makes the key held there.
 
 use crate::capture::Taken;
 
@@ -50,10 +51,33 @@ fn repeats_of_a_taken_key_stay_taken() {
     let mut taken = Taken::default();
     assert!(taken.takes(WIN, true, true, false));
     assert!(taken.takes(WIN, true, true, false));
-    // Whatever the local system reports about a key it never saw go down.
-    assert!(taken.takes(WIN, true, true, true));
-    assert!(taken.takes(WIN, false, true, true));
+    assert!(taken.takes(WIN, true, true, false));
+    assert!(taken.takes(WIN, false, true, false));
     assert!(!taken.takes(WIN, false, true, false));
+}
+
+// The hook does not see every event: not while the screen is locked, a
+// permission prompt is up, or a window with higher privileges is in front.
+// What the local system holds down is then the only reliable sign.
+
+#[test]
+fn a_taken_key_the_local_system_came_to_hold_goes_back_to_it() {
+    let mut taken = Taken::default();
+    assert!(taken.takes(WIN, true, true, false));
+    // Still held, but its repeats went to the local system unseen.
+    assert!(!taken.takes(WIN, true, true, true));
+    assert!(!taken.takes(WIN, false, true, true));
+    assert!(!taken.takes(WIN, false, true, false));
+}
+
+#[test]
+fn the_release_of_a_key_the_local_system_holds_is_never_taken() {
+    let mut taken = Taken::default();
+    assert!(taken.takes(WIN, true, true, false));
+    // Released and pressed again unseen; the release arrives in another window.
+    assert!(!taken.takes(WIN, false, false, true));
+    // Nothing is left over from the first press.
+    assert!(!taken.takes(WIN, false, false, false));
 }
 
 #[test]
