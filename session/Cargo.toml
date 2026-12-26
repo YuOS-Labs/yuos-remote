@@ -13,6 +13,7 @@ ironrdp = { version = "0.18", features = ["client", "client-openh264", "input", 
 ironrdp-client = { version = "0.2", features = ["clipboard", "sound", "location"] }
 pollster = "1"
 russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "hash-sha1"] }
+sha2 = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

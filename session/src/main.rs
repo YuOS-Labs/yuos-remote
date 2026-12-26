@@ -3,14 +3,18 @@
 //! The launcher supplies the connection on the command line. After the SSH
 //! handshake we report `ssh-host-key <fingerprint>` on stdout and require
 //! `trust <fingerprint>` on stdin for an unpinned key. The password follows
-//! on stdin (immediately for direct connections). We print `connected` on
-//! stdout when ready and report errors on stderr.
+//! on stdin (immediately for direct connections). If normal TLS validation
+//! fails, we require a matching --rdp-certificate or report `rdp-certificate
+//! <fingerprint>` and retry only after `trust <fingerprint>`. We print
+//! `connected` on stdout when ready and report errors on stderr.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
 #[cfg(windows)]
 mod capture;
+#[cfg(test)]
+mod certificate_tests;
 #[cfg(test)]
 mod destination_tests;
 mod keys;
@@ -22,6 +26,7 @@ mod render;
 mod tunnel;
 
 use std::io::{BufRead, Write};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -29,14 +34,16 @@ use ironrdp::client::config::{ClipboardType, ConfigBuilder, Destination};
 use ironrdp::client::h264::H264DecoderFactory;
 use ironrdp_egfx::decode::{DecodedFrame, DecoderResult, H264Decoder, OpenH264Decoder, YuvMatrix};
 use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
+use sha2::{Digest, Sha256};
 use winit::dpi::LogicalSize;
 use winit::event_loop::EventLoop;
 
 const USAGE: &str = "usage: yuos-remote-session --host HOST --user USER [--port 3389] \
-[--ssh [--ssh-port 22] [--ssh-host-key SHA256:...]] [--size WxH] [--fullscreen] \
+[--ssh [--ssh-port 22] [--ssh-host-key SHA256:...]] [--rdp-certificate FINGERPRINT] [--size WxH] [--fullscreen] \
 [--no-clipboard] [--no-sound] [--no-microphone] [--no-camera] [--no-location] [--no-windows-key]\n\
 Password on stdin. With --ssh, wait for ssh-host-key <fingerprint> on stdout first.\n\
-Without --ssh-host-key, verify the fingerprint and send trust <fingerprint> before the password.";
+Without --ssh-host-key, verify the fingerprint and send trust <fingerprint> before the password.\n\
+If rdp-certificate <fingerprint> follows, verify it and send trust <fingerprint> to reconnect.";
 
 struct Options {
     host: String,
@@ -45,6 +52,7 @@ struct Options {
     ssh: bool,
     ssh_port: u16,
     ssh_host_key: Option<String>,
+    rdp_certificate: Option<String>,
     size: (f64, f64),
     fullscreen: bool,
     resources: Resources,
@@ -86,6 +94,7 @@ fn options() -> Result<Options> {
         ssh: false,
         ssh_port: 22,
         ssh_host_key: None,
+        rdp_certificate: None,
         size: (1280.0, 800.0),
         fullscreen: false,
         resources: Resources {
@@ -107,6 +116,7 @@ fn options() -> Result<Options> {
             "--ssh" => options.ssh = true,
             "--ssh-port" => options.ssh_port = value()?.parse().context("--ssh-port")?,
             "--ssh-host-key" => options.ssh_host_key = Some(value()?),
+            "--rdp-certificate" => options.rdp_certificate = Some(value()?),
             "--size" => {
                 let size = value()?;
                 let (width, height) = size.split_once('x').ok_or_else(|| anyhow!("--size WxH"))?;
@@ -163,6 +173,31 @@ pub(crate) fn confirm_host_key(input: &mut impl BufRead, fingerprint: &str) -> R
     Ok(())
 }
 
+pub(crate) fn certificate_fingerprint(der: &[u8]) -> String {
+    Sha256::digest(der).iter().map(|byte| format!("{byte:02X}")).collect::<Vec<_>>().join(":")
+}
+
+pub(crate) enum CertificateStep {
+    Accept,
+    Ask,
+    Refuse,
+}
+
+pub(crate) fn certificate_step(expected: Option<&str>, seen: &str) -> CertificateStep {
+    match expected {
+        None => CertificateStep::Ask,
+        Some(known) if known == seen => CertificateStep::Accept,
+        Some(_) => CertificateStep::Refuse,
+    }
+}
+
+/// The pin lasts for the session, but each connection reports its own rejection.
+#[derive(Clone, Default)]
+struct CertificateCheck {
+    expected: Option<String>,
+    rejected: Arc<OnceLock<(CertificateStep, String)>>,
+}
+
 fn run() -> Result<()> {
     let options = options()?;
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
@@ -190,10 +225,20 @@ fn run() -> Result<()> {
     let event_loop = EventLoop::<app::Event>::with_user_event().build()?;
     let user = options.user.clone();
     let resources = options.resources;
-    let connect = Box::new(move |width: u16, height: u16, scale: u32| {
+    let connect = Box::new(move |width: u16, height: u16, scale: u32, certificate: CertificateCheck| {
         let config = ConfigBuilder::new()
             .with_destination(destination.clone())
             .with_server_redirection(false)
+            .with_certificate_validation_callback(Arc::new(move |der, _, _| {
+                let seen = certificate_fingerprint(der);
+                match certificate_step(certificate.expected.as_deref(), &seen) {
+                    CertificateStep::Accept => true,
+                    step => {
+                        let _ = certificate.rejected.set((step, seen));
+                        false
+                    }
+                }
+            }))
             .with_username(user.clone())
             .with_password(password.clone())
             .with_client_name("Yu Remote")
@@ -240,6 +285,7 @@ fn run() -> Result<()> {
         options.fullscreen,
         runtime.handle().clone(),
         event_loop.create_proxy(),
+        options.rdp_certificate,
         connect,
     );
     #[cfg(windows)]

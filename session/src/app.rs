@@ -1,5 +1,6 @@
 //! The session window: remote frames in, keyboard and mouse out.
 
+use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,7 @@ use winit::window::{CursorIcon, CustomCursor, Fullscreen, Icon, Window, WindowId
 
 use crate::keys;
 use crate::render::Renderer;
+use crate::{CertificateCheck, CertificateStep, confirm_host_key};
 
 /// Wait for the window to settle before reconnecting at its new size.
 const RESIZE_DELAY: Duration = Duration::from_millis(200);
@@ -33,16 +35,21 @@ const PASTEBOARD_POLL: Duration = Duration::from_millis(100);
 pub enum Event {
     /// From the connection of a generation.
     Rdp(u64, RdpOutputEvent),
+    Certificate(Result<String, String>),
     /// A key the local system would have kept for itself: scancode, pressed.
     #[cfg(windows)]
     Key(u16, bool),
 }
 
+type Connect = dyn Fn(u16, u16, u32, CertificateCheck) -> anyhow::Result<Config>;
+
 pub struct App {
     title: String,
     size: LogicalSize<f64>,
     fullscreen: bool,
-    connect: Box<dyn Fn(u16, u16, u32) -> anyhow::Result<Config>>,
+    connect: Box<Connect>,
+    certificate: CertificateCheck,
+    waiting_for_certificate: bool,
     runtime: tokio::runtime::Handle,
     proxy: EventLoopProxy<Event>,
     input: Option<RdpInputSender>,
@@ -77,13 +84,16 @@ impl App {
         fullscreen: bool,
         runtime: tokio::runtime::Handle,
         proxy: EventLoopProxy<Event>,
-        connect: Box<dyn Fn(u16, u16, u32) -> anyhow::Result<Config>>,
+        expected: Option<String>,
+        connect: Box<Connect>,
     ) -> Self {
         Self {
             title,
             size,
             fullscreen,
             connect,
+            certificate: CertificateCheck { expected, ..Default::default() },
+            waiting_for_certificate: false,
             runtime,
             proxy,
             input: None,
@@ -127,6 +137,37 @@ impl App {
         event_loop.exit();
     }
 
+    fn connection_failed(&mut self, event_loop: &ActiveEventLoop, error: String) {
+        let Some((step, seen)) = self.certificate.rejected.get() else {
+            return self.fail(event_loop, error);
+        };
+        if matches!(step, CertificateStep::Refuse) {
+            return self.fail(event_loop, format!(
+                "The remote desktop certificate changed. This may be a different computer. Certificate SHA-256: {seen}"
+            ));
+        }
+
+        let fingerprint = seen.clone();
+        self.waiting_for_certificate = true;
+        if let Some(window) = &self.window {
+            window.set_visible(false);
+        }
+        let proxy = self.proxy.clone();
+        let worker = std::thread::Builder::new().name("certificate".into()).spawn(move || {
+            let result = writeln!(std::io::stdout(), "rdp-certificate {fingerprint}")
+                .and_then(|_| std::io::stdout().flush())
+                .map_err(|error| error.to_string())
+                .and_then(|_| {
+                    confirm_host_key(&mut std::io::stdin().lock(), &fingerprint)
+                        .map_err(|_| "The remote desktop certificate was not confirmed.".to_owned())
+                });
+            let _ = proxy.send_event(Event::Certificate(result.map(|_| fingerprint)));
+        });
+        if let Err(error) = worker {
+            self.fail(event_loop, error.to_string());
+        }
+    }
+
     /// The remote desktop at the window's pixels, with even sides, and its
     /// density, so text is as sharp as on the local screen.
     fn desktop_size(window: &Window) -> (u16, u16, u32) {
@@ -143,7 +184,8 @@ impl App {
     fn start(&mut self, window: &Window) -> anyhow::Result<()> {
         let requested = Self::desktop_size(window);
         let (width, height, scale) = requested;
-        let config = (self.connect)(width, height, scale)?;
+        self.certificate.rejected = Default::default();
+        let config = (self.connect)(width, height, scale, self.certificate.clone())?;
         #[cfg(any(windows, target_os = "macos"))]
         let share_clipboard = matches!(config.channels().clipboard, ironrdp::client::config::ClipboardType::Enable);
         #[cfg(windows)]
@@ -356,7 +398,19 @@ impl ApplicationHandler<Event> for App {
         let event = match event {
             #[cfg(windows)]
             Event::Key(code, pressed) => return self.key(code, pressed),
-            Event::Rdp(generation, event) if generation == self.generation => event,
+            Event::Certificate(Err(error)) => return self.fail(event_loop, error),
+            Event::Certificate(Ok(fingerprint)) => {
+                self.certificate.expected = Some(fingerprint);
+                self.waiting_for_certificate = false;
+                if let Some(window) = self.window.clone() {
+                    window.set_visible(true);
+                    if let Err(error) = self.start(&window) {
+                        self.fail(event_loop, format!("{error:#}"));
+                    }
+                }
+                return;
+            }
+            Event::Rdp(generation, event) if generation == self.generation && !self.waiting_for_certificate => event,
             Event::Rdp(..) => return,
         };
         match event {
@@ -407,18 +461,20 @@ impl ApplicationHandler<Event> for App {
                     window.set_cursor_visible(true);
                 }
             }
-            RdpOutputEvent::ConnectionFailure(error) => self.fail(event_loop, format!("{error}")),
-            RdpOutputEvent::Terminated(result) => {
-                if let Err(error) = result {
-                    self.error = Some(format!("{error}"));
-                }
-                event_loop.exit();
-            }
+            RdpOutputEvent::ConnectionFailure(error) => self.connection_failed(event_loop, error.to_string()),
+            RdpOutputEvent::Terminated(result) => match result {
+                Err(error) => self.connection_failed(event_loop, error.to_string()),
+                Ok(_) => event_loop.exit(),
+            },
             _ => {}
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.waiting_for_certificate {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
         if let Some(at) = self.resize_at {
             if Instant::now() >= at {
                 self.resize_at = None;
