@@ -1,8 +1,12 @@
-//! The password arrives as one line on standard input.
+//! What arrives on standard input: one line that confirms the SSH host key
+//! of a computer seen for the first time, then the password as one line.
 
 use std::io::{BufRead, Cursor};
 
-use crate::read_password;
+use crate::{confirm_host_key, read_password};
+
+const KEY: &str = "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8";
+const OTHER: &str = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";
 
 #[test]
 fn one_line() {
@@ -49,4 +53,67 @@ fn reads_one_line_only() {
     let mut rest = String::new();
     input.read_line(&mut rest).unwrap();
     assert_eq!(rest, "next\n");
+}
+
+#[test]
+fn the_key_that_was_seen_is_confirmed() {
+    let mut input = Cursor::new(format!("trust {KEY}\n").into_bytes());
+    assert!(confirm_host_key(&mut input, KEY).is_ok());
+    let mut input = Cursor::new(format!("trust {KEY}\r\n").into_bytes());
+    assert!(confirm_host_key(&mut input, KEY).is_ok());
+}
+
+#[test]
+fn another_key_is_not_confirmed() {
+    let mut input = Cursor::new(format!("trust {OTHER}\n").into_bytes());
+    assert!(confirm_host_key(&mut input, KEY).is_err());
+}
+
+/// A launcher that writes the password first, as it did before the host key
+/// was confirmed, gets nowhere.
+#[test]
+fn a_password_is_not_a_confirmation() {
+    for line in ["hunter2\n", "\n", "trust\n", "trust \n"] {
+        let mut input = Cursor::new(line.as_bytes());
+        assert!(confirm_host_key(&mut input, KEY).is_err(), "{line:?}");
+    }
+}
+
+#[test]
+fn the_confirmation_is_exact() {
+    for line in [
+        format!("TRUST {KEY}\n"),
+        format!("trust  {KEY}\n"),
+        format!(" trust {KEY}\n"),
+        format!("trust {KEY} \n"),
+        format!("trust {KEY}A\n"),
+        format!("trust {}\n", KEY.to_lowercase()),
+        format!("trust {}\n", &KEY[..KEY.len() - 1]),
+    ] {
+        let mut input = Cursor::new(line.clone().into_bytes());
+        assert!(confirm_host_key(&mut input, KEY).is_err(), "{line:?}");
+    }
+}
+
+#[test]
+fn closed_input_is_not_a_confirmation() {
+    let mut input = Cursor::new(&b""[..]);
+    assert!(confirm_host_key(&mut input, KEY).is_err());
+}
+
+#[test]
+fn the_password_follows_the_confirmation() {
+    let mut input = Cursor::new(format!("trust {KEY}\nhunter2\n").into_bytes());
+    confirm_host_key(&mut input, KEY).unwrap();
+    assert_eq!(read_password(&mut input).unwrap(), "hunter2");
+}
+
+/// After a refused confirmation the rest of the input is left alone.
+#[test]
+fn a_refused_confirmation_reads_one_line_only() {
+    let mut input = Cursor::new(format!("trust {OTHER}\nhunter2\n").into_bytes());
+    assert!(confirm_host_key(&mut input, KEY).is_err());
+    let mut rest = String::new();
+    input.read_line(&mut rest).unwrap();
+    assert_eq!(rest, "hunter2\n");
 }
