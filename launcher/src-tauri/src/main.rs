@@ -11,6 +11,8 @@ mod host_key_tests;
 mod list_tests;
 #[cfg(test)]
 mod request_tests;
+#[cfg(test)]
+mod save_tests;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -315,6 +317,64 @@ impl Launcher {
         std::fs::rename(&temporary, &self.file).map_err(|error| error.to_string())
     }
 
+    fn save(&self, passwords: &impl Passwords, mut computer: Computer, password: &str) -> Result<Computer, String> {
+        let mut computers = self.computers.lock().unwrap();
+        let mut updated = computers.clone();
+        if computer.id.is_empty() {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+            computer.id = format!("{nanos:x}");
+        }
+        if computer.name.trim().is_empty() {
+            computer.name = computer.host.clone();
+        }
+        match updated.iter_mut().find(|existing| existing.id == computer.id) {
+            Some(existing) => {
+                // A different address is a different machine with a different host key.
+                if existing.host != computer.host || existing.ssh_port != computer.ssh_port {
+                    computer.ssh_host_key = None;
+                } else {
+                    computer.ssh_host_key = existing.ssh_host_key.clone();
+                }
+                computer.rdp_certificate = if existing.same_desktop(&computer) {
+                    existing.rdp_certificate.clone()
+                } else {
+                    None
+                };
+                *existing = computer.clone();
+            }
+            None => {
+                computer.ssh_host_key = None;
+                computer.rdp_certificate = None;
+                updated.push(computer.clone());
+            }
+        }
+        self.store(&updated)?;
+        if !password.is_empty() {
+            if let Err(error) = passwords.set(&computer.id, password) {
+                // If rollback fails, keep the last list successfully written to disk.
+                if self.store(&computers).is_err() {
+                    *computers = updated;
+                }
+                return Err(error);
+            }
+        }
+        *computers = updated;
+        Ok(computer)
+    }
+
+    fn remove(&self, passwords: &impl Passwords, id: &str) -> Result<(), String> {
+        let mut computers = self.computers.lock().unwrap();
+        let mut updated = computers.clone();
+        updated.retain(|computer| computer.id != id);
+        if updated.len() == computers.len() {
+            return Ok(());
+        }
+        self.store(&updated)?;
+        *computers = updated;
+        let _ = passwords.delete(id);
+        Ok(())
+    }
+
     fn confirm(&self, id: &str, fingerprint: String, pending: PendingKey, input: &mut ChildStdin) -> Result<(), String> {
         if fingerprint != pending.fingerprint {
             return Err("The SSH host key does not match the one awaiting confirmation.".into());
@@ -362,6 +422,23 @@ fn keychain(id: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYCHAIN, id).map_err(|error| error.to_string())
 }
 
+trait Passwords {
+    fn set(&self, id: &str, password: &str) -> Result<(), String>;
+    fn delete(&self, id: &str) -> Result<(), String>;
+}
+
+struct SystemKeychain;
+
+impl Passwords for SystemKeychain {
+    fn set(&self, id: &str, password: &str) -> Result<(), String> {
+        keychain(id)?.set_password(password).map_err(|error| error.to_string())
+    }
+
+    fn delete(&self, id: &str) -> Result<(), String> {
+        keychain(id)?.delete_credential().map_err(|error| error.to_string())
+    }
+}
+
 #[tauri::command]
 fn list(launcher: State<'_, Launcher>) -> Vec<Computer> {
     launcher.computers.lock().unwrap().clone()
@@ -374,49 +451,13 @@ fn notice(launcher: State<'_, Launcher>) -> Option<String> {
 
 /// Add or update a computer. An empty password keeps the stored one.
 #[tauri::command]
-fn save(launcher: State<'_, Launcher>, mut computer: Computer, password: String) -> Result<Computer, String> {
-    let mut computers = launcher.computers.lock().unwrap();
-    if computer.id.is_empty() {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        computer.id = format!("{nanos:x}");
-    }
-    if computer.name.trim().is_empty() {
-        computer.name = computer.host.clone();
-    }
-    match computers.iter_mut().find(|existing| existing.id == computer.id) {
-        Some(existing) => {
-            // A different address is a different machine with a different host key.
-            if existing.host != computer.host || existing.ssh_port != computer.ssh_port {
-                computer.ssh_host_key = None;
-            } else {
-                computer.ssh_host_key = existing.ssh_host_key.clone();
-            }
-            computer.rdp_certificate = if existing.same_desktop(&computer) {
-                existing.rdp_certificate.clone()
-            } else {
-                None
-            };
-            *existing = computer.clone();
-        }
-        None => {
-            computer.ssh_host_key = None;
-            computer.rdp_certificate = None;
-            computers.push(computer.clone());
-        }
-    }
-    if !password.is_empty() {
-        keychain(&computer.id)?.set_password(&password).map_err(|error| error.to_string())?;
-    }
-    launcher.store(&computers)?;
-    Ok(computer)
+fn save(launcher: State<'_, Launcher>, computer: Computer, password: String) -> Result<Computer, String> {
+    launcher.save(&SystemKeychain, computer, &password)
 }
 
 #[tauri::command]
 fn remove(launcher: State<'_, Launcher>, id: String) -> Result<(), String> {
-    let mut computers = launcher.computers.lock().unwrap();
-    computers.retain(|computer| computer.id != id);
-    let _ = keychain(&id).and_then(|entry| entry.delete_credential().map_err(|error| error.to_string()));
-    launcher.store(&computers)
+    launcher.remove(&SystemKeychain, &id)
 }
 
 #[tauri::command]
