@@ -13,6 +13,8 @@ mod list_tests;
 mod request_tests;
 #[cfg(test)]
 mod save_tests;
+#[cfg(test)]
+mod store_tests;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -313,7 +315,19 @@ impl Launcher {
         }
         let json = serde_json::to_vec_pretty(computers).map_err(|error| error.to_string())?;
         let temporary = self.file.with_extension("json.tmp");
-        std::fs::write(&temporary, json).map_err(|error| error.to_string())?;
+        // A leftover temporary name may link to a list we kept.
+        match std::fs::remove_file(&temporary) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|error| error.to_string())?;
+        file.write_all(&json).map_err(|error| error.to_string())?;
+        drop(file);
         std::fs::rename(&temporary, &self.file).map_err(|error| error.to_string())
     }
 
