@@ -70,11 +70,13 @@ async fn an_address_that_refuses_is_passed_over_at_once() {
 #[tokio::test]
 async fn an_address_that_does_not_answer_is_given_up_at_the_limit() {
     let given_up = AtomicBool::new(false);
+    let given_up_before_the_next = AtomicBool::new(false);
     let connect = async |to: SocketAddr| {
         if to == address(1) {
             let _attempt = Attempt(&given_up);
             std::future::pending::<()>().await;
         }
+        given_up_before_the_next.store(given_up.load(SeqCst), SeqCst);
         io::Result::Ok(to)
     };
     let started = Instant::now();
@@ -82,7 +84,8 @@ async fn an_address_that_does_not_answer_is_given_up_at_the_limit() {
     assert_eq!(reached, address(2));
     assert!(started.elapsed() >= SHORT);
     assert!(started.elapsed() < SOON);
-    assert!(given_up.load(SeqCst), "the attempt that got no answer is still going");
+    // A half-made connection must not stay open while the next one is tried.
+    assert!(given_up_before_the_next.load(SeqCst), "the attempt that got no answer was still going");
 }
 
 #[tokio::test]
@@ -138,6 +141,8 @@ async fn no_address_at_all_is_a_failure() {
 }
 
 /// `localhost` is usually two addresses, and the server here listens on one.
+/// Where the other one takes a while to refuse (Windows: two seconds), it
+/// must not use up the time for the one that listens.
 #[tokio::test]
 async fn a_name_with_several_addresses_reaches_the_one_that_listens() {
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -147,9 +152,26 @@ async fn a_name_with_several_addresses_reaches_the_one_that_listens() {
         std::future::pending::<()>().await;
     });
     let target = Target { host: "localhost".into(), port, user: "user".into(), fingerprint: None };
-    let limits = Limits { handshake: SHORT, ..Limits::default() };
+    let limits = Limits { connect: Duration::from_secs(1), handshake: SHORT, ..Limits::default() };
     let result = ended(open(target, 3389, limits, |_| panic!("asked for the password"))).await;
     // Getting as far as the handshake means the connection was made.
     assert_eq!(failure(result), "SSH handshake timed out");
     silent.abort();
+}
+
+/// Looking a name up has the connect limit too. The lookup runs on a thread
+/// of its own; here the only such thread is busy, so the lookup can't start.
+#[test]
+fn a_name_that_takes_too_long_to_look_up_ends_the_attempt() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+    runtime.block_on(async {
+        let busy = tokio::task::spawn_blocking(|| std::thread::sleep(SHORT * 5));
+        let target = Target { host: "localhost".into(), port: 22, user: "user".into(), fingerprint: None };
+        let limits = Limits { connect: SHORT, ..Limits::default() };
+        let started = Instant::now();
+        let result = ended(open(target, 3389, limits, |_| panic!("asked for the password"))).await;
+        assert_eq!(failure(result), "connect to localhost:22 timed out");
+        assert!(started.elapsed() < SHORT * 4, "{:?}", started.elapsed());
+        busy.await.unwrap();
+    });
 }
