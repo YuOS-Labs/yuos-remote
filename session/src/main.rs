@@ -26,6 +26,8 @@ mod location;
 mod password_tests;
 mod render;
 mod tunnel;
+#[cfg(test)]
+mod tunnel_tests;
 
 use std::io::{BufRead, Write};
 use std::sync::{Arc, OnceLock};
@@ -211,7 +213,7 @@ fn run() -> Result<()> {
             user: options.user.clone(),
             fingerprint: options.ssh_host_key.clone(),
         };
-        let (port, password) = runtime.block_on(tunnel::open(target, options.port, |fingerprint| {
+        let (port, password) = runtime.block_on(tunnel::open(target, options.port, tunnel::Limits::default(), |fingerprint| {
             writeln!(std::io::stdout(), "ssh-host-key {fingerprint}")?;
             std::io::stdout().flush()?;
             let mut input = std::io::stdin().lock();
