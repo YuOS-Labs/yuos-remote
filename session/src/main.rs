@@ -167,6 +167,7 @@ fn run() -> Result<()> {
     let connect = Box::new(move |width: u16, height: u16, scale: u32| {
         let config = ConfigBuilder::new()
             .with_destination(destination.clone())
+            .with_server_redirection(false)
             .with_username(user.clone())
             .with_password(password.clone())
             .with_client_name("Yu Remote")

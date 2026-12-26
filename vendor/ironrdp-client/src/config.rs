@@ -132,6 +132,7 @@ pub struct Config {
     pub(crate) channels: ChannelConfig,
     pub(crate) administrative_session: bool,
     pub(crate) load_balance_info: Option<String>,
+    pub(crate) follow_server_redirection: bool,
     /// Whether a server redirection connects to the target by name rather than by address.
     pub(crate) use_redirection_server_name: bool,
     /// What the last Server Redirection PDU changed for the next connection attempts.
@@ -377,6 +378,7 @@ impl fmt::Debug for Config {
         s.field("channels", &self.channels);
         s.field("administrative_session", &self.administrative_session);
         s.field("load_balance_info", &self.load_balance_info);
+        s.field("follow_server_redirection", &self.follow_server_redirection);
         s.field("use_redirection_server_name", &self.use_redirection_server_name);
         s.field("redirection", &self.redirection);
         #[cfg(any(feature = "sound", feature = "rdpdr"))]
@@ -1061,6 +1063,7 @@ pub struct ConfigBuilder {
     compression_type: Option<ironrdp_pdu::rdp::client_info::CompressionType>,
     compression_enabled: Option<bool>,
     load_balance_info: Option<String>,
+    follow_server_redirection: Option<bool>,
     use_redirection_server_name: bool,
     administrative_session: bool,
     alternate_shell: Option<String>,
@@ -1429,6 +1432,14 @@ impl ConfigBuilder {
             self.properties.insert("loadbalanceinfo", value.clone());
             self.load_balance_info = Some(normalized.to_owned());
         }
+        self
+    }
+
+    /// Follow server redirections by default. When disabled, a Server Redirection PDU
+    /// ends the connection with an error without changing the configuration or connecting to the target.
+    #[must_use]
+    pub fn with_server_redirection(mut self, enabled: bool) -> Self {
+        self.follow_server_redirection = Some(enabled);
         self
     }
 
@@ -3060,6 +3071,7 @@ impl ConfigBuilder {
             channels: self.channels,
             administrative_session: self.administrative_session,
             load_balance_info: self.load_balance_info,
+            follow_server_redirection: self.follow_server_redirection.unwrap_or(true),
             use_redirection_server_name: self.use_redirection_server_name,
             redirection: None,
             #[cfg(any(feature = "sound", feature = "rdpdr"))]
