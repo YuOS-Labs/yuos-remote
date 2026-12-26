@@ -9,6 +9,8 @@
 mod app;
 #[cfg(windows)]
 mod capture;
+#[cfg(test)]
+mod destination_tests;
 mod keys;
 #[cfg(windows)]
 mod location;
@@ -133,6 +135,10 @@ fn main() {
     }
 }
 
+pub(crate) fn destination(host: &str, port: u16) -> Destination {
+    Destination::from_parts(host, port)
+}
+
 fn run() -> Result<()> {
     let options = options()?;
     let mut password = String::new();
@@ -150,9 +156,9 @@ fn run() -> Result<()> {
         };
         let (port, fingerprint) = runtime.block_on(tunnel::open(target, options.port))?;
         println!("ssh-host-key {fingerprint}");
-        format!("127.0.0.1:{port}")
+        destination("127.0.0.1", port)
     } else {
-        format!("{}:{}", options.host, options.port)
+        destination(&options.host, options.port)
     };
 
     let event_loop = EventLoop::<app::Event>::with_user_event().build()?;
@@ -160,7 +166,7 @@ fn run() -> Result<()> {
     let resources = options.resources;
     let connect = Box::new(move |width: u16, height: u16, scale: u32| {
         let config = ConfigBuilder::new()
-            .with_destination(Destination::new(destination.clone())?)
+            .with_destination(destination.clone())
             .with_username(user.clone())
             .with_password(password.clone())
             .with_client_name("Yu Remote")
