@@ -53,6 +53,12 @@ Choose **Trust and connect** only if the complete `SHA256:…` fingerprint
 matches one of the lines exactly. Otherwise, choose **Cancel**. Yu Remote
 saves the verified fingerprint and checks it on later connections.
 
+If you turn off **SSH**, Yu Remote shows the remote desktop certificate
+fingerprint on your first direct connection. Run `yuos-remote-desktop status`
+in a trusted terminal on the Yu OS computer. Choose **Trust and connect**
+only if the entire fingerprint matches the **Certificate SHA-256** line.
+Otherwise, choose **Cancel**.
+
 The first time you open Yu Remote, your system may ask you to confirm it:
 
 - **macOS:** open **System Settings → Privacy & Security** and choose
@@ -105,6 +111,10 @@ computer accepts password sign-in over SSH.
 **The computer's SSH host key changed.** The computer was reinstalled, or the
 address now leads to a different machine. If you expected the change, remove
 the computer and add it again.
+
+**The remote desktop certificate changed.** The computer was reinstalled, or
+the address now leads to a different machine. If you expected the change,
+remove the computer and add it again.
 
 **The desktop doesn't open.** On the computer, `yuos-remote-desktop status`
 shows whether remote desktop is running.

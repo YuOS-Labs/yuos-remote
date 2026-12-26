@@ -24,7 +24,20 @@ the launcher passes the saved fingerprint as `--ssh-host-key`. Both processes
 check for an exact match before the launcher sends just the password.
 
 For direct connections the launcher writes the password immediately. In both
-modes the session prints `connected` on standard output when the desktop opens
+modes it keeps standard input open for certificate confirmation. The session
+sends credentials over RDP only after TLS succeeds.
+
+The session accepts certificates that pass system trust and hostname checks.
+Otherwise it checks the SHA-256 fingerprint of the DER certificate against
+`--rdp-certificate` and stops on a mismatch. Without a saved fingerprint it
+rejects the handshake and prints `rdp-certificate <fingerprint>` on standard
+output. The launcher asks the user to verify it for a direct connection.
+Through an authenticated SSH tunnel it remembers the fingerprint automatically.
+In both cases it saves the fingerprint before writing `trust <fingerprint>`
+on standard input. The session retries with that fingerprint and keeps it
+for reconnects. Cancelling closes the pipe without a reply.
+
+The session prints `connected` on standard output when the desktop opens
 and reports errors on standard error.
 
 ## Session window
@@ -62,11 +75,14 @@ cd launcher && npm ci && npx tauri build --no-bundle
 
 To run the session on its own, replace `SHA256:…` with the fingerprint from
 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the Yu OS computer
-(or use the corresponding public key for another host key type).
+(or use the corresponding public key for another host key type). Replace
+`AA:BB:…` with the full **Certificate SHA-256** fingerprint from
+`yuos-remote-desktop status` on that computer.
 
 ```bash
 (IFS= read -rs -p 'Password: ' password && printf '%s\n' "$password") | \
-  target/release/yuos-remote-session --host HOST --user USER --ssh --ssh-host-key 'SHA256:…'
+  target/release/yuos-remote-session --host HOST --user USER --ssh --ssh-host-key 'SHA256:…' \
+    --rdp-certificate 'AA:BB:…'
 ```
 
 `YUOS_REMOTE_LOG=debug` turns on logging.
