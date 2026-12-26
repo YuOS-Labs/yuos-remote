@@ -22,12 +22,14 @@ pub(crate) struct Taken {
 impl Taken {
     /// Return true to forward this event to the remote desktop and suppress it locally.
     pub(crate) fn takes(&mut self, key: u16, pressed: bool, wanted: bool, held_locally: bool) -> bool {
+        // The hook can miss events while the screen is locked. If Windows
+        // saw a press, our record is stale and Windows needs the release.
+        if held_locally {
+            self.keys.remove(&key);
+            return false;
+        }
         if !pressed {
             return self.keys.remove(&key);
-        }
-        // A repeat must not take a key whose press Windows already saw.
-        if held_locally && !self.keys.contains(&key) {
-            return false;
         }
         if wanted {
             self.keys.insert(key);
