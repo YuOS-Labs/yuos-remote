@@ -101,6 +101,16 @@ fn a_missed_release_does_not_take_the_next_press_elsewhere() {
 }
 
 #[test]
+fn a_key_that_another_session_window_took_over_is_let_go() {
+    let mut taken = Taken::default();
+    assert!(taken.takes(WIN, true, true, false));
+    // Another session window is in front now. Its hook takes the repeats and
+    // the release, so the local system never holds the key.
+    assert!(!taken.takes(WIN, true, false, false));
+    assert!(!taken.takes(WIN, false, false, false));
+}
+
+#[test]
 fn keys_are_tracked_separately() {
     let mut taken = Taken::default();
     assert!(taken.takes(WIN, true, true, false));
