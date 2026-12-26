@@ -10,6 +10,7 @@ export function ComputerCard(props: {
   state?: SessionState;
   error?: string | null;
   onConnect: () => void;
+  onDisconnect: () => void;
   onEdit: () => void;
   onRemove: () => void;
 }) {
@@ -23,8 +24,18 @@ export function ComputerCard(props: {
       <div className="relative grid aspect-[16/10] place-items-center overflow-hidden rounded-t-[14px] bg-gradient-to-br from-[#e9eff9] to-[#f7f9fc]">
         <img src="/yu.svg" alt="" className="h-11 w-11 opacity-[0.22] transition group-hover:opacity-35" />
         {busy && (
-          <div className="absolute inset-0 grid place-items-center bg-white/55 backdrop-blur-[1px]">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-white/55 backdrop-blur-[1px]">
             <LoaderCircle className="h-6 w-6 animate-spin text-accent" />
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                props.onDisconnect();
+              }}
+              className="h-8 rounded-[8px] border border-line bg-white px-3 text-[13px] text-ink transition hover:border-line-strong"
+            >
+              Cancel
+            </button>
           </div>
         )}
         {state === "connected" && (
@@ -53,6 +64,11 @@ export function ComputerCard(props: {
               onClick={(event) => event.stopPropagation()}
               className="min-w-[140px] rounded-[10px] bg-white p-1 shadow-[0_12px_32px_rgba(15,21,32,0.14)] ring-1 ring-line/60"
             >
+              {state === "connected" && (
+                <Menu.Item className={item} onSelect={props.onDisconnect}>
+                  Disconnect
+                </Menu.Item>
+              )}
               <Menu.Item className={item} onSelect={props.onEdit}>
                 Edit
               </Menu.Item>

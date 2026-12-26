@@ -78,6 +78,14 @@ export function App() {
     }
   }
 
+  async function disconnect(id: string) {
+    try {
+      await api.disconnect(id);
+    } catch (reason) {
+      setSessions((current) => ({ ...current, [id]: { state: "failed", error: String(reason) } }));
+    }
+  }
+
   async function allow(computer: Computer) {
     setAsking(null);
     await save(computer, "");
@@ -202,6 +210,7 @@ export function App() {
                 state={sessions[computer.id]?.state}
                 error={sessions[computer.id]?.state === "failed" ? sessions[computer.id]?.error : null}
                 onConnect={() => connect(computer)}
+                onDisconnect={() => disconnect(computer.id)}
                 onEdit={() => open(computer)}
                 onRemove={() => remove(computer)}
               />

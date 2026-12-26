@@ -13,7 +13,7 @@ mod request_tests;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -160,9 +160,29 @@ enum Pending {
 
 enum Session {
     Starting,
-    Running { input: ChildStdin, pending: Option<Pending> },
-    Cancelled,
-    Failed(String),
+    Running { child: Child, input: ChildStdin, pending: Option<Pending> },
+    Cancelled(Child),
+    Failed(String, Child),
+}
+
+impl Session {
+    fn child(&mut self) -> Option<&mut Child> {
+        match self {
+            Self::Starting => None,
+            Self::Running { child, .. } | Self::Cancelled(child) | Self::Failed(_, child) => Some(child),
+        }
+    }
+
+    // Drop stdin and any pending confirmation, keeping the child and the first outcome.
+    fn close_input(&mut self, error: Option<String>) {
+        *self = match std::mem::replace(self, Self::Starting) {
+            Self::Running { child, .. } => match error {
+                Some(reason) => Self::Failed(reason, child),
+                None => Self::Cancelled(child),
+            },
+            other => other,
+        };
+    }
 }
 
 struct Launcher {
@@ -303,16 +323,31 @@ fn connect(app: AppHandle, launcher: State<'_, Launcher>, id: String) -> Result<
 }
 
 #[tauri::command]
+fn disconnect(launcher: State<'_, Launcher>, id: String) -> Result<(), String> {
+    let mut open = launcher.open.lock().unwrap();
+    let Some(session) = open.get_mut(&id) else { return Ok(()) };
+    session.close_input(None);
+    let Some(child) = session.child() else { return Ok(()) };
+    if let Err(error) = child.kill() {
+        // The process may have exited on its own when stdin closed.
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            return Err(format!("Could not stop the session: {error}"));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn trust(launcher: State<'_, Launcher>, id: String, fingerprint: String, accept: bool) -> Result<(), String> {
     let mut open = launcher.open.lock().unwrap();
     let not_waiting = "This computer is not waiting for confirmation.";
     let session = open.get_mut(&id).ok_or(not_waiting)?;
-    let Session::Running { input, pending } = session else {
+    let Session::Running { input, pending, .. } = session else {
         return Err(not_waiting.into());
     };
     let request = pending.take().ok_or(not_waiting)?;
     if !accept {
-        *session = Session::Cancelled;
+        session.close_input(None);
         return Ok(());
     }
     let result = match request {
@@ -326,7 +361,7 @@ fn trust(launcher: State<'_, Launcher>, id: String, fingerprint: String, accept:
         }
     };
     if let Err(error) = result {
-        *session = Session::Failed(error.clone());
+        session.close_input(Some(error.clone()));
         return Err(error);
     }
     Ok(())
@@ -428,9 +463,11 @@ fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
         None
     };
 
+    let stdout = child.stdout.take().ok_or("no session output")?;
+    let stderr = child.stderr.take().ok_or("no session errors")?;
     // Keep the pipe open after the password for a possible TLS confirmation.
     let launcher = app.state::<Launcher>();
-    launcher.open.lock().unwrap().insert(computer.id.clone(), Session::Running { input, pending: None });
+    launcher.open.lock().unwrap().insert(computer.id.clone(), Session::Running { child, input, pending: None });
 
     let emit = {
         let app = app.clone();
@@ -441,8 +478,6 @@ fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
     };
     emit("connecting", None);
 
-    let stdout = child.stdout.take().ok_or("no session output")?;
-    let stderr = child.stderr.take().ok_or("no session errors")?;
     let errors = std::thread::spawn(move || {
         BufReader::new(stderr)
             .lines()
@@ -457,7 +492,10 @@ fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
         let id = &computer.id;
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if line == "connected" {
-                emit("connected", None);
+                // Ignore buffered output from a session already being closed.
+                if matches!(launcher.open.lock().unwrap().get(id), Some(Session::Running { .. })) {
+                    emit("connected", None);
+                }
                 continue;
             }
             let Some((kind, fingerprint)) = line.split_once(' ') else {
@@ -465,11 +503,11 @@ fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
             };
             let mut open = launcher.open.lock().unwrap();
             let Some(session) = open.get_mut(id) else { break };
-            let Session::Running { input, pending } = session else { continue };
+            let Session::Running { input, pending, .. } = session else { continue };
             let (event_name, result) = match request_step(kind, ssh_password.is_some(), pending.is_some()) {
                 RequestStep::Ignore => continue,
                 RequestStep::Fail(reason) => {
-                    *session = Session::Failed(reason.into());
+                    session.close_input(Some(reason.into()));
                     continue;
                 }
                 RequestStep::HostKey => {
@@ -484,7 +522,7 @@ fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
                 Ok(None) => continue,
                 Ok(Some(request)) => *pending = Some(request),
                 Err(error) => {
-                    *session = Session::Failed(error);
+                    session.close_input(Some(error));
                     continue;
                 }
             }
@@ -499,15 +537,28 @@ fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
             if app.emit(event_name, event).is_err() {
                 let what = if kind == "ssh-host-key" { "SSH host key" } else { "remote desktop certificate" };
                 let error = format!("Could not ask for {what} confirmation.");
-                launcher.open.lock().unwrap().insert(id.clone(), Session::Failed(error));
+                if let Some(session) = launcher.open.lock().unwrap().get_mut(id) {
+                    session.close_input(Some(error));
+                }
             }
         }
-        let status = child.wait();
-        let session = launcher.open.lock().unwrap().remove(id);
+        // Stdout can close before the process exits. Leave the child available
+        // to disconnect between nonblocking checks under the open lock.
+        let (status, session) = loop {
+            let mut open = launcher.open.lock().unwrap();
+            let Some(child) = open.get_mut(id).and_then(Session::child) else { return };
+            match child.try_wait() {
+                Ok(Some(status)) => break (Ok(status), open.remove(id)),
+                Err(error) => break (Err(error), open.remove(id)),
+                Ok(None) => {}
+            }
+            drop(open);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
         let error = errors.join().ok().flatten();
         match session {
-            Some(Session::Cancelled) => return emit("closed", None),
-            Some(Session::Failed(reason)) => return emit("failed", Some(reason)),
+            Some(Session::Cancelled(_)) => return emit("closed", None),
+            Some(Session::Failed(reason, _)) => return emit("failed", Some(reason)),
             _ => {}
         }
         match (status, error) {
@@ -535,7 +586,7 @@ fn main() {
             app.manage(Launcher { file, computers: Mutex::new(computers), open: Mutex::default() });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![list, save, remove, connect, trust])
+        .invoke_handler(tauri::generate_handler![list, save, remove, connect, disconnect, trust])
         .run(tauri::generate_context!())
         .expect("Yu Remote failed to start");
 }

@@ -39,6 +39,7 @@ export const api = {
   save: (computer: Computer, password: string) => invoke<Computer>("save", { computer, password }),
   remove: (id: string) => invoke<void>("remove", { id }),
   connect: (id: string) => invoke<void>("connect", { id }),
+  disconnect: (id: string) => invoke<void>("disconnect", { id }),
   trust: (id: string, fingerprint: string, accept: boolean) => invoke<void>("trust", { id, fingerprint, accept }),
   onHostKey: (handler: (event: HostKeyEvent) => void) =>
     listen<HostKeyEvent>("host-key", (event) => handler(event.payload)),
