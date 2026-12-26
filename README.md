@@ -42,6 +42,17 @@ button appears in the top-right corner of the app.
    - **Account** and **Password** — your account on that computer
 3. **Click the computer** to open its desktop.
 
+The first time you connect to a computer over SSH, Yu Remote shows its host
+key fingerprint. Run this command in a trusted terminal on the Yu OS computer.
+
+```sh
+for key in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$key"; done
+```
+
+Choose **Trust and connect** only if the complete `SHA256:…` fingerprint
+matches one of the lines exactly. Otherwise, choose **Cancel**. Yu Remote
+saves the verified fingerprint and checks it on later connections.
+
 The first time you open Yu Remote, your system may ask you to confirm it:
 
 - **macOS:** open **System Settings → Privacy & Security** and choose
