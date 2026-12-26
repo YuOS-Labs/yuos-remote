@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::{Computer, Launcher, Passwords};
@@ -19,8 +19,8 @@ struct Keys {
     refuse_set: AtomicBool,
     refuse_delete: AtomicBool,
     sets: AtomicU32,
-    /// Runs when a password is about to be refused.
-    on_refusal: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// Runs when a password is about to be stored or refused.
+    on_set: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 impl Keys {
@@ -36,10 +36,10 @@ impl Keys {
 impl Passwords for Keys {
     fn set(&self, id: &str, password: &str) -> Result<(), String> {
         self.sets.fetch_add(1, Ordering::Relaxed);
+        if let Some(first) = self.on_set.lock().unwrap().as_ref() {
+            first();
+        }
         if self.refuse_set.load(Ordering::Relaxed) {
-            if let Some(then) = self.on_refusal.lock().unwrap().as_ref() {
-                then();
-            }
             return Err("The keychain refused.".into());
         }
         self.stored.lock().unwrap().insert(id.to_owned(), password.to_owned());
@@ -213,7 +213,7 @@ fn a_new_computer_the_keychain_refuses_is_not_added() {
 
     let refused = refusal(launcher.save(&keys, new("studio.example"), "secret"));
 
-    assert!(refused.contains("The keychain refused."), "{refused}");
+    assert_eq!(refused, "The keychain refused.", "the reason is passed on as it is");
     assert!(ids(&launcher).is_empty(), "nothing was added");
     assert!(folder.on_disk().is_empty(), "nothing was written");
     assert!(keys.stored().is_empty());
@@ -235,6 +235,7 @@ fn a_new_computer_that_cannot_be_written_leaves_no_password() {
     let refused = refusal(launcher.save(&keys, new("studio.example"), "secret"));
 
     assert!(!refused.trim().is_empty());
+    assert_eq!(refused, refusal(launcher.store(&[])), "the reason the list was not written is passed on");
     assert!(ids(&launcher).is_empty(), "nothing was added");
     assert!(keys.stored().is_empty(), "no password without a computer");
 }
@@ -247,9 +248,9 @@ fn a_change_is_saved_and_keeps_what_was_confirmed() {
     let mut computer = edited(&launcher, 0);
     computer.name = "Studio upstairs".into();
     computer.user = "joy".into();
-    // The dialog does not send fingerprints back as they are.
-    computer.ssh_host_key = None;
-    computer.rdp_certificate = Some("AA:other".into());
+    // Whatever is sent, the fingerprints are the ones that were confirmed.
+    computer.ssh_host_key = Some("SHA256:sent".into());
+    computer.rdp_certificate = None;
 
     let saved = launcher.save(&keys, computer, "").expect("saved");
 
@@ -318,7 +319,7 @@ fn a_change_the_keychain_refuses_changes_nothing() {
 
     let refused = refusal(launcher.save(&keys, computer, "another"));
 
-    assert!(refused.contains("The keychain refused."), "{refused}");
+    assert_eq!(refused, "The keychain refused.", "the reason is passed on as it is");
     assert_eq!(listed(&launcher), before, "the list in memory is as it was");
     assert_eq!(folder.on_disk(), before, "the list on disk is as it was");
     assert_eq!(keys.stored(), passwords);
@@ -362,42 +363,143 @@ fn a_change_that_cannot_be_written_leaves_no_new_password() {
     assert_eq!(keys.stored(), passwords);
 }
 
-/// The password is refused and, by then, the list cannot be put back either.
-/// What the launcher shows has to be what is on disk: the change, without
-/// the new password.
+/// Only a connection the user confirmed puts a fingerprint in the list.
 #[test]
-fn the_list_in_memory_is_the_one_that_was_written_last() {
+fn fingerprints_are_never_taken_from_what_was_sent() {
     let folder = Folder::new();
     let (launcher, keys) = saved(&folder);
+    {
+        let mut computers = launcher.computers.lock().unwrap();
+        computers[0].ssh_host_key = None;
+        computers[0].rdp_certificate = None;
+        launcher.store(&computers).unwrap();
+    }
+    let mut computer = edited(&launcher, 0);
+    computer.ssh_host_key = Some("SHA256:sent".into());
+    computer.rdp_certificate = Some("AA:sent".into());
+
+    let saved = launcher.save(&keys, computer, "").expect("saved");
+
+    assert_eq!(saved.ssh_host_key, None);
+    assert_eq!(saved.rdp_certificate, None);
+    let stored = edited(&launcher, 0);
+    assert_eq!(stored.ssh_host_key, None);
+    assert_eq!(stored.rdp_certificate, None);
+    assert_eq!(folder.on_disk(), listed(&launcher));
+}
+
+/// As before: a computer sent with an id the list does not have is added
+/// under that id, like a new one.
+#[test]
+fn a_computer_with_an_id_that_is_not_listed_is_added() {
+    let folder = Folder::new();
+    let (launcher, keys) = saved(&folder);
+    let mut computer = new("c.example");
+    computer.id = "restored".into();
+    computer.ssh_host_key = Some("SHA256:sent".into());
+
+    let saved = launcher.save(&keys, computer, "third").expect("saved");
+
+    assert_eq!(saved.id, "restored");
+    assert_eq!(saved.ssh_host_key, None);
+    assert_eq!(ids(&launcher).len(), 3);
+    assert_eq!(ids(&launcher)[2], "restored");
+    assert_eq!(folder.on_disk(), listed(&launcher));
+    assert_eq!(keys.of("restored").as_deref(), Some("third"));
+}
+
+/// Nothing else can read or change the list between its being written and
+/// the password being stored.
+#[test]
+fn the_list_stays_locked_while_the_password_is_stored() {
+    let folder = Folder::new();
+    let (launcher, keys) = saved(&folder);
+    let launcher = Arc::new(launcher);
+    let locked = Arc::new(AtomicBool::new(false));
+    let (inside, seen) = (launcher.clone(), locked.clone());
+    *keys.on_set.lock().unwrap() =
+        Some(Box::new(move || seen.store(inside.computers.try_lock().is_err(), Ordering::Relaxed)));
+
+    launcher.save(&keys, new("c.example"), "third").expect("saved");
+
+    assert_eq!(keys.sets.load(Ordering::Relaxed), 1);
+    assert!(locked.load(Ordering::Relaxed));
+}
+
+/// The password is refused and, by then, the list cannot be put back either.
+/// The launcher goes on showing the computers as they were, so that is the
+/// list it keeps, and the next save writes it.
+#[test]
+fn a_change_that_could_not_be_put_back_is_still_not_made() {
+    let folder = Folder::new();
+    let (launcher, keys) = saved(&folder);
+    let before = listed(&launcher);
     let passwords = keys.stored();
     let mut computer = edited(&launcher, 0);
     computer.name = "Studio upstairs".into();
     keys.refuse_set.store(true, Ordering::Relaxed);
     let file = folder.file();
-    let written = std::sync::Arc::new(Mutex::new(None));
+    let written = Arc::new(Mutex::new(None));
     let seen = written.clone();
-    *keys.on_refusal.lock().unwrap() = Some(Box::new(move || {
+    *keys.on_set.lock().unwrap() = Some(Box::new(move || {
         *seen.lock().unwrap() = Some(fs::read(&file).unwrap());
         Folder::block_file(&file);
     }));
 
     let refused = refusal(launcher.save(&keys, computer, "another"));
 
-    assert!(refused.contains("The keychain refused."), "{refused}");
-    assert_eq!(keys.stored(), passwords);
+    assert_eq!(refused, "The keychain refused.", "the reason is passed on as it is");
     let written: Vec<serde_json::Value> =
         serde_json::from_slice(written.lock().unwrap().as_ref().expect("the password was asked for")).unwrap();
     assert_eq!(written[0]["name"], "Studio upstairs", "the list is written before the password");
-    assert_eq!(listed(&launcher), written);
+    assert_eq!(listed(&launcher), before, "the list in memory is as it was");
+    assert_eq!(keys.stored(), passwords);
 
-    // And it is what the next save builds on.
-    folder.unblock();
+    *keys.on_set.lock().unwrap() = None;
     keys.refuse_set.store(false, Ordering::Relaxed);
+    folder.unblock();
     launcher.save(&keys, new("c.example"), "third").expect("saved");
     let now = folder.on_disk();
     assert_eq!(now.len(), 3);
-    assert_eq!(now[0]["name"], "Studio upstairs");
+    assert_eq!(now[..2], before[..], "the change that failed is not on disk either");
     assert_eq!(now, listed(&launcher));
+}
+
+/// The reported case at its worst: the keychain refuses the password of a
+/// new computer and the list, already written with that computer, cannot be
+/// put back because another program holds the file. Trying again still ends
+/// with one new computer, not two.
+#[cfg(windows)]
+#[test]
+fn trying_again_after_a_list_that_could_not_be_put_back_adds_one_computer() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+
+    let folder = Folder::new();
+    let (launcher, keys) = saved(&folder);
+    keys.refuse_set.store(true, Ordering::Relaxed);
+    let file = folder.file();
+    let held = Arc::new(Mutex::new(None));
+    let holder = held.clone();
+    *keys.on_set.lock().unwrap() = Some(Box::new(move || {
+        let handle = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&file).unwrap();
+        *holder.lock().unwrap() = Some(handle);
+    }));
+
+    let refused = refusal(launcher.save(&keys, new("c.example"), "third"));
+
+    assert_eq!(refused, "The keychain refused.");
+    assert_eq!(ids(&launcher).len(), 2, "the launcher shows no new computer");
+    held.lock().unwrap().take();
+    assert_eq!(folder.on_disk().len(), 3, "the list could not be put back");
+
+    *keys.on_set.lock().unwrap() = None;
+    keys.refuse_set.store(false, Ordering::Relaxed);
+    let saved = launcher.save(&keys, new("c.example"), "third").expect("saved now");
+    assert_eq!(ids(&launcher).len(), 3, "one new computer, not two");
+    assert_eq!(folder.on_disk(), listed(&launcher));
+    assert_eq!(keys.stored().len(), 3);
+    assert_eq!(keys.of(&saved.id).as_deref(), Some("third"));
 }
 
 #[test]
@@ -426,6 +528,7 @@ fn a_removal_that_cannot_be_written_removes_nothing() {
     let refused = refusal(launcher.remove(&keys, &all[0]));
 
     assert!(!refused.trim().is_empty());
+    assert_eq!(refused, refusal(launcher.store(&[])), "the reason the list was not written is passed on");
     assert_eq!(listed(&launcher), before, "the computer is still listed");
     assert_eq!(keys.stored(), passwords, "and still has its password");
 }
@@ -449,12 +552,19 @@ fn removing_a_computer_that_is_not_listed_changes_nothing() {
     let folder = Folder::new();
     let (launcher, keys) = saved(&folder);
     let before = listed(&launcher);
+    keys.stored.lock().unwrap().insert("no such computer".into(), "kept".into());
     let passwords = keys.stored();
 
     launcher.remove(&keys, "no such computer").expect("nothing to do");
 
     assert_eq!(listed(&launcher), before);
     assert_eq!(folder.on_disk(), before);
+    assert_eq!(keys.stored(), passwords);
+
+    // Nothing changes, so nothing is written: this works while the list cannot be.
+    folder.block();
+    launcher.remove(&keys, "no such computer").expect("nothing to write");
+    assert_eq!(listed(&launcher), before);
     assert_eq!(keys.stored(), passwords);
 }
 
