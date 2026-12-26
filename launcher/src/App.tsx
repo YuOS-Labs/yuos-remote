@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
@@ -10,10 +10,12 @@ import { ConnectDialog } from "./components/ConnectDialog";
 import { HostKeyDialog } from "./components/HostKeyDialog";
 
 type Session = { state: SessionState; error?: string | null };
+const reconnectGuardMs = 600;
 
 export function App() {
   const [computers, setComputers] = useState<Computer[] | null>(null);
   const [sessions, setSessions] = useState<Record<string, Session>>({});
+  const reconnectAfter = useRef(new Map<string, number>());
   const [editing, setEditing] = useState<Computer | null>(null);
   const [dialog, setDialog] = useState(false);
   const [asking, setAsking] = useState<Computer | null>(null);
@@ -29,6 +31,10 @@ export function App() {
     const unlisten = api.onSession(({ id, state, message }) => {
       setSessions((current) => ({ ...current, [id]: { state, error: message } }));
       if (state === "closed" || state === "failed") {
+        // A slow disconnect can expose the card long after the original click.
+        if (reconnectAfter.current.has(id)) {
+          reconnectAfter.current.set(id, performance.now() + reconnectGuardMs);
+        }
         setRequests((current) => current.filter((request) => request.id !== id));
       }
     });
@@ -65,6 +71,8 @@ export function App() {
   async function connect(computer: Computer) {
     const state = sessions[computer.id]?.state;
     if (state === "connecting" || state === "connected") return;
+    if (performance.now() < (reconnectAfter.current.get(computer.id) ?? 0)) return;
+    reconnectAfter.current.delete(computer.id);
     setTrustError(null);
     if (!computer.resources) {
       setAsking(computer);
@@ -79,6 +87,8 @@ export function App() {
   }
 
   async function disconnect(id: string) {
+    // Also guard the card if the command fails before a session event arrives.
+    reconnectAfter.current.set(id, performance.now() + reconnectGuardMs);
     try {
       await api.disconnect(id);
     } catch (reason) {
@@ -107,6 +117,7 @@ export function App() {
 
   async function remove(computer: Computer) {
     await api.remove(computer.id);
+    reconnectAfter.current.delete(computer.id);
     setComputers((current) => (current ?? []).filter((item) => item.id !== computer.id));
   }
 

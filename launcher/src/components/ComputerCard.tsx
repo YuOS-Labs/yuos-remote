@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Ellipsis, LoaderCircle } from "lucide-react";
 import type { Computer, SessionState } from "../api";
@@ -16,6 +17,12 @@ export function ComputerCard(props: {
 }) {
   const { computer, state } = props;
   const busy = state === "connecting";
+  const cancelAfter = useRef(0);
+  useLayoutEffect(() => {
+    // The second click on the card can land on the newly mounted button.
+    if (busy) cancelAfter.current = performance.now() + 600;
+  }, [busy]);
+
   return (
     <div
       onClick={props.onConnect}
@@ -30,6 +37,7 @@ export function ComputerCard(props: {
               type="button"
               onClick={(event) => {
                 event.stopPropagation();
+                if (performance.now() < cancelAfter.current) return;
                 props.onDisconnect();
               }}
               className="h-8 rounded-[8px] border border-line bg-white px-3 text-[13px] text-ink transition hover:border-line-strong"
