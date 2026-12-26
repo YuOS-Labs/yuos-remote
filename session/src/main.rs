@@ -136,6 +136,12 @@ fn main() {
 }
 
 pub(crate) fn destination(host: &str, port: u16) -> Destination {
+    // TLS needs the bare IPv6 address. Destination adds brackets when displaying the port.
+    let host = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .filter(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok())
+        .unwrap_or(host);
     Destination::from_parts(host, port)
 }
 
