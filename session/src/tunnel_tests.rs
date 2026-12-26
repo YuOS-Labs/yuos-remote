@@ -73,7 +73,7 @@ async fn a_server_that_says_nothing_ends_the_handshake() {
     let error = failure(port, Limits { handshake: SHORT, ..Limits::default() }).await;
     assert_eq!(error, "SSH handshake timed out");
     assert!(started.elapsed() < SOON);
-    assert!(within("hang up", SOON, hung_up).await.is_ok(), "the connection was left open");
+    assert!(matches!(within("hang up", SOON, hung_up).await, Ok(Ok(()))), "the connection was left open");
 }
 
 #[tokio::test]
@@ -84,7 +84,7 @@ async fn a_server_that_stops_after_its_greeting_ends_the_handshake() {
     assert_eq!(error, "SSH handshake timed out");
     assert!(started.elapsed() < SOON);
     // Giving up must not leave the half-made connection behind.
-    assert!(within("hang up", SOON, hung_up).await.is_ok(), "the connection was left open");
+    assert!(matches!(within("hang up", SOON, hung_up).await, Ok(Ok(()))), "the connection was left open");
 }
 
 #[tokio::test]

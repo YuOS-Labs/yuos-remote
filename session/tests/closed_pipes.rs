@@ -2,9 +2,10 @@
 //! session has to keep working, and report a failure through its exit code,
 //! instead of panicking on a closed pipe.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 fn session() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_yuos-remote-session"));
@@ -45,7 +46,22 @@ fn log_output_does_not_end_the_session_when_nobody_reads_it() {
         .spawn()
         .unwrap();
     drop(child.stderr.take());
-    drop(server.accept().unwrap());
+    // Wait for the session to connect, but not forever: one that ended before
+    // it got that far would leave the test waiting.
+    server.set_nonblocking(true).unwrap();
+    let started = Instant::now();
+    let connection = loop {
+        match server.accept() {
+            Ok((connection, _)) => break connection,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                assert!(child.try_wait().unwrap().is_none(), "the session ended before it connected");
+                assert!(started.elapsed() < Duration::from_secs(30), "the session never connected");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    };
+    drop(connection);
     let mut printed = String::new();
     child.stdout.take().unwrap().read_to_string(&mut printed).unwrap();
     assert_eq!(child.wait().unwrap().code(), Some(1));
