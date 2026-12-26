@@ -1,8 +1,10 @@
 //! Yu Remote session: one remote desktop window.
 //!
-//! The launcher starts it with the connection on the command line and the
-//! password on standard input. It prints `ssh-host-key <fingerprint>` and
-//! `connected` on standard output, and an error on standard error.
+//! The launcher supplies the connection on the command line. After the SSH
+//! handshake we report `ssh-host-key <fingerprint>` on stdout and require
+//! `trust <fingerprint>` on stdin for an unpinned key. The password follows
+//! on stdin (immediately for direct connections). We print `connected` on
+//! stdout when ready and report errors on stderr.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -14,10 +16,12 @@ mod destination_tests;
 mod keys;
 #[cfg(windows)]
 mod location;
+#[cfg(test)]
+mod password_tests;
 mod render;
 mod tunnel;
 
-use std::io::BufRead;
+use std::io::{BufRead, Write};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -30,7 +34,9 @@ use winit::event_loop::EventLoop;
 
 const USAGE: &str = "usage: yuos-remote-session --host HOST --user USER [--port 3389] \
 [--ssh [--ssh-port 22] [--ssh-host-key SHA256:...]] [--size WxH] [--fullscreen] \
-[--no-clipboard] [--no-sound] [--no-microphone] [--no-camera] [--no-location] [--no-windows-key]  (password on stdin)";
+[--no-clipboard] [--no-sound] [--no-microphone] [--no-camera] [--no-location] [--no-windows-key]\n\
+Password on stdin. With --ssh, wait for ssh-host-key <fingerprint> on stdout first.\n\
+Without --ssh-host-key, verify the fingerprint and send trust <fingerprint> before the password.";
 
 struct Options {
     host: String,
@@ -145,26 +151,40 @@ pub(crate) fn destination(host: &str, port: u16) -> Destination {
     Destination::from_parts(host, port)
 }
 
+pub(crate) fn read_password(input: &mut impl BufRead) -> Result<String> {
+    input.lines().next().context("no password received")?.context("read the password")
+}
+
+pub(crate) fn confirm_host_key(input: &mut impl BufRead, fingerprint: &str) -> Result<()> {
+    let line = input.lines().next().transpose().context("SSH host key was not confirmed")?;
+    if line.as_deref().and_then(|line| line.strip_prefix("trust ")) != Some(fingerprint) {
+        bail!("SSH host key was not confirmed");
+    }
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let options = options()?;
-    let mut password = String::new();
-    std::io::stdin().lock().read_line(&mut password).context("read the password")?;
-    let password = password.trim_end_matches(['\r', '\n']).to_owned();
-
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-    let destination = if options.ssh {
+    let (destination, password) = if options.ssh {
         let target = tunnel::Target {
             host: options.host.clone(),
             port: options.ssh_port,
             user: options.user.clone(),
-            password: password.clone(),
             fingerprint: options.ssh_host_key.clone(),
         };
-        let (port, fingerprint) = runtime.block_on(tunnel::open(target, options.port))?;
-        println!("ssh-host-key {fingerprint}");
-        destination("127.0.0.1", port)
+        let (port, password) = runtime.block_on(tunnel::open(target, options.port, |fingerprint| {
+            writeln!(std::io::stdout(), "ssh-host-key {fingerprint}")?;
+            std::io::stdout().flush()?;
+            let mut input = std::io::stdin().lock();
+            if options.ssh_host_key.is_none() {
+                confirm_host_key(&mut input, fingerprint)?;
+            }
+            read_password(&mut input)
+        }))?;
+        (destination("127.0.0.1", port), password)
     } else {
-        destination(&options.host, options.port)
+        (destination(&options.host, options.port), read_password(&mut std::io::stdin().lock())?)
     };
 
     let event_loop = EventLoop::<app::Event>::with_user_event().build()?;

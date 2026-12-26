@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
-use russh::client::{self, Handler};
+use russh::client::{self, AuthResult, Handler};
 use russh::keys::HashAlg;
 use russh::keys::PublicKeyOrCertificate;
 use tokio::net::{TcpListener, TcpStream};
@@ -14,9 +14,8 @@ pub struct Target {
     pub host: String,
     pub port: u16,
     pub user: String,
-    pub password: String,
-    /// `SHA256:…` fingerprint of the host key seen before; `None` trusts the
-    /// first key and reports it.
+    /// A saved `SHA256:…` host key fingerprint. With `None`, the launcher
+    /// must confirm the key from this handshake before supplying a password.
     pub fingerprint: Option<String>,
 }
 
@@ -35,15 +34,16 @@ impl Handler for HostKey {
                 certificate.public_key().fingerprint(HashAlg::Sha256).to_string()
             }
         };
-        let trusted = self.expected.as_ref().is_none_or(|expected| *expected == fingerprint);
-        *self.seen.lock().unwrap() = Some(fingerprint);
-        Ok(trusted)
+        let mut seen = self.seen.lock().unwrap();
+        if self.expected.as_ref().or(seen.as_ref()).is_some_and(|expected| *expected != fingerprint) {
+            return Ok(false);
+        }
+        *seen = Some(fingerprint);
+        Ok(true)
     }
 }
 
-/// Sign in over SSH and return the local port that reaches `remote_port` on
-/// the remote computer, with the host key fingerprint.
-pub async fn open(target: Target, remote_port: u16) -> Result<(u16, String)> {
+async fn handshake(target: &Target) -> Result<(client::Handle<HostKey>, String)> {
     let stream = TcpStream::connect((target.host.as_str(), target.port))
         .await
         .with_context(|| format!("connect to {}:{}", target.host, target.port))?;
@@ -51,17 +51,46 @@ pub async fn open(target: Target, remote_port: u16) -> Result<(u16, String)> {
     let seen = Arc::new(std::sync::Mutex::new(None));
     let handler = HostKey { expected: target.fingerprint.clone(), seen: seen.clone() };
     let config = Arc::new(client::Config { nodelay: true, ..Default::default() });
-    let mut session = match client::connect_stream(config, stream, handler).await {
+    let session = match client::connect_stream(config, stream, handler).await {
         Ok(session) => session,
         Err(russh::Error::UnknownKey) => {
-            let seen = seen.lock().unwrap().clone().unwrap_or_default();
-            bail!("the computer's SSH host key changed (now {seen}); it may not be the computer you added")
+            bail!("the computer's SSH host key changed. It may not be the computer you added")
         }
         Err(error) => return Err(error).context("SSH handshake"),
     };
     let fingerprint = seen.lock().unwrap().clone().ok_or_else(|| anyhow!("no SSH host key"))?;
-    let auth = session.authenticate_password(&target.user, &target.password).await.context("SSH sign-in")?;
-    if !auth.success() {
+    Ok((session, fingerprint))
+}
+
+/// Ask for the password only after key exchange. Return it with the local
+/// tunnel port so the desktop can sign in with the same credentials.
+pub async fn open(
+    mut target: Target,
+    remote_port: u16,
+    request_password: impl FnOnce(&str) -> Result<String>,
+) -> Result<(u16, String)> {
+    let (mut session, fingerprint) = handshake(&target).await?;
+    let password = request_password(&fingerprint)?;
+
+    // The server's login grace period may have expired while the user was
+    // checking the key. A closed reply channel also looks like an empty
+    // failure in russh. NoAuthMethod means the server explicitly refused.
+    let mut auth = session.authenticate_password(&target.user, &password).await;
+    let disconnected = match &auth {
+        Err(russh::Error::SendError) => true,
+        Ok(AuthResult::Failure { remaining_methods, partial_success: false }) => {
+            remaining_methods.is_empty()
+                && session.is_closed()
+                && !matches!((&mut session).await, Err(russh::Error::NoAuthMethod))
+        }
+        _ => false,
+    };
+    if disconnected {
+        target.fingerprint = Some(fingerprint);
+        (session, _) = handshake(&target).await?;
+        auth = session.authenticate_password(&target.user, &password).await;
+    }
+    if !auth.context("SSH sign-in")?.success() {
         bail!("SSH sign-in was refused for {}", target.user);
     }
 
@@ -89,5 +118,5 @@ pub async fn open(target: Target, remote_port: u16) -> Result<(u16, String)> {
             });
         }
     });
-    Ok((local_port, fingerprint))
+    Ok((local_port, password))
 }
