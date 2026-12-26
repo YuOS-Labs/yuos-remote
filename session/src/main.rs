@@ -24,6 +24,8 @@ mod keys;
 mod location;
 #[cfg(test)]
 mod password_tests;
+#[cfg(test)]
+mod reach_tests;
 mod render;
 mod tunnel;
 #[cfg(test)]

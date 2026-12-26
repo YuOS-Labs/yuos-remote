@@ -3,6 +3,7 @@
 //! connection (reconnects included) gets its own SSH `direct-tcpip` channel.
 
 use std::io;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
@@ -39,6 +40,24 @@ impl Default for Limits {
 
 pub async fn within<T>(what: &str, limit: Duration, work: impl Future<Output = T>) -> Result<T> {
     tokio::time::timeout(limit, work).await.map_err(|_| anyhow!("{what} timed out"))
+}
+
+/// Try addresses in order, allowing each one the full time limit.
+pub(crate) async fn first_reachable<S>(
+    what: &str,
+    addresses: impl IntoIterator<Item = SocketAddr>,
+    limit: Duration,
+    connect: impl AsyncFn(SocketAddr) -> io::Result<S>,
+) -> Result<S> {
+    let mut last_error = None;
+    for address in addresses {
+        last_error = Some(match within(what, limit, connect(address)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(error)) => anyhow::Error::new(error).context(what.to_owned()),
+            Err(timeout) => timeout,
+        });
+    }
+    Err(last_error.unwrap_or_else(|| anyhow!("{what}: no addresses resolved")))
 }
 
 pub fn config(limits: &Limits) -> client::Config {
@@ -128,8 +147,9 @@ struct Handshake {
 
 async fn handshake(target: &Target, limits: &Limits) -> Result<Handshake> {
     let what = format!("connect to {}:{}", target.host, target.port);
-    let connect = TcpStream::connect((target.host.as_str(), target.port));
-    let stream = within(&what, limits.connect, connect).await?.context(what)?;
+    let lookup = tokio::net::lookup_host((target.host.as_str(), target.port));
+    let addresses = within(&what, limits.connect, lookup).await?.with_context(|| what.clone())?;
+    let stream = first_reachable(&what, addresses, limits.connect, TcpStream::connect).await?;
     stream.set_nodelay(true)?;
     let seen = Arc::new(std::sync::Mutex::new(None));
     let handler = HostKey { expected: target.fingerprint.clone(), seen: seen.clone() };
