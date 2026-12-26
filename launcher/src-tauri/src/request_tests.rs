@@ -10,6 +10,8 @@ use crate::{RequestStep, request_step};
 #[test]
 fn the_first_host_key_is_handled() {
     assert!(matches!(request_step("ssh-host-key", true, false), RequestStep::HostKey));
+    // Whether the user is being asked does not decide this.
+    assert!(matches!(request_step("ssh-host-key", true, true), RequestStep::HostKey));
 }
 
 /// A session handles one host key. A repeated line changes nothing: the
