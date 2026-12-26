@@ -7,6 +7,8 @@
 mod certificate_tests;
 #[cfg(test)]
 mod host_key_tests;
+#[cfg(test)]
+mod request_tests;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -66,6 +68,27 @@ struct SessionEvent {
     id: String,
     state: &'static str,
     message: Option<String>,
+}
+
+enum RequestStep {
+    HostKey,
+    Certificate,
+    Ignore,
+    Fail(&'static str),
+}
+
+fn request_step(kind: &str, awaiting_host_key: bool, pending: bool) -> RequestStep {
+    match kind {
+        "ssh-host-key" if awaiting_host_key => RequestStep::HostKey,
+        "rdp-certificate" if awaiting_host_key => {
+            RequestStep::Fail("Received a remote desktop certificate before SSH verification.")
+        }
+        "rdp-certificate" if pending => {
+            RequestStep::Fail("The session requested another confirmation while waiting.")
+        }
+        "rdp-certificate" => RequestStep::Certificate,
+        _ => RequestStep::Ignore,
+    }
 }
 
 enum HostKeyStep {
@@ -437,25 +460,25 @@ fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
                 emit("connected", None);
                 continue;
             }
-            let Some((kind @ ("ssh-host-key" | "rdp-certificate"), fingerprint)) = line.split_once(' ') else {
+            let Some((kind, fingerprint)) = line.split_once(' ') else {
                 continue;
             };
             let mut open = launcher.open.lock().unwrap();
             let Some(session) = open.get_mut(id) else { break };
             let Session::Running { input, pending } = session else { continue };
-            if pending.is_some() {
-                *session = Session::Failed("The session requested another confirmation while waiting.".into());
-                continue;
-            }
-            let (event_name, result) = if kind == "ssh-host-key" {
-                let Some(password) = ssh_password.take() else { continue };
-                ("host-key", handle_host_key(&computer, fingerprint, input, password))
-            } else {
-                if ssh_password.is_some() {
-                    *session = Session::Failed("Received a remote desktop certificate before SSH verification.".into());
+            let (event_name, result) = match request_step(kind, ssh_password.is_some(), pending.is_some()) {
+                RequestStep::Ignore => continue,
+                RequestStep::Fail(reason) => {
+                    *session = Session::Failed(reason.into());
                     continue;
                 }
-                ("rdp-certificate", handle_certificate(&launcher, &computer, fingerprint, input))
+                RequestStep::HostKey => {
+                    let password = ssh_password.take().expect("awaiting an SSH host key");
+                    ("host-key", handle_host_key(&computer, fingerprint, input, password))
+                }
+                RequestStep::Certificate => {
+                    ("rdp-certificate", handle_certificate(&launcher, &computer, fingerprint, input))
+                }
             };
             match result {
                 Ok(None) => continue,
