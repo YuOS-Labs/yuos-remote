@@ -54,8 +54,13 @@ fn log_output_does_not_end_the_session_when_nobody_reads_it() {
         match server.accept() {
             Ok((connection, _)) => break connection,
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                assert!(child.try_wait().unwrap().is_none(), "the session ended before it connected");
-                assert!(started.elapsed() < Duration::from_secs(30), "the session never connected");
+                if child.try_wait().unwrap().is_some() {
+                    panic!("the session ended before it connected");
+                }
+                if started.elapsed() >= Duration::from_secs(30) {
+                    let _ = child.kill();
+                    panic!("the session never connected");
+                }
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(error) => panic!("{error}"),

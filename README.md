@@ -101,8 +101,8 @@ Every other key goes to the remote desktop. On Windows that includes the
 <kbd>Win</kbd> key and its shortcuts, <kbd>Alt</kbd> + <kbd>Tab</kbd>,
 <kbd>Alt</kbd> + <kbd>Esc</kbd> and <kbd>Ctrl</kbd> + <kbd>Esc</kbd> while the
 remote window is in front, unless **Windows key** is turned off for the
-computer. A key that was already held down when you switched to the remote
-window stays with your PC until you let go of it.
+computer. One of these keys that was already held down when you switched to
+the remote window stays with your PC until you let go of it.
 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Del</kbd> stays with your PC.
 
 ## Troubleshooting
