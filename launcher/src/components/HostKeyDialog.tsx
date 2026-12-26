@@ -1,16 +1,17 @@
 import { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import type { HostKeyEvent } from "../api";
+import type { TrustRequest } from "../api";
 
 export function HostKeyDialog(props: {
-  request: HostKeyEvent;
+  request: TrustRequest;
   onAnswer: (accept: boolean) => void;
 }) {
   const { name, user, host, fingerprint } = props.request;
+  const certificate = props.request.kind === "rdp-certificate";
   const [canTrust, setCanTrust] = useState(false);
 
-  // App mounts a new dialog for each computer. A double-click on the
-  // previous prompt must never confirm the next key in the queue.
+  // App mounts a new dialog for each request. A double-click on the
+  // previous prompt must never confirm the next fingerprint in the queue.
   useEffect(() => {
     const timer = window.setTimeout(() => setCanTrust(true), 1000);
     return () => window.clearTimeout(timer);
@@ -26,16 +27,22 @@ export function HostKeyDialog(props: {
             {user}@{host}
           </p>
           <Dialog.Description className="mt-4 text-[14px]">
-            This is your first connection to this computer. Verify its SSH host key fingerprint before you trust it.
+            {certificate
+              ? "This is your first direct connection to this computer’s remote desktop. Verify the certificate fingerprint before you trust it."
+              : "This is your first connection to this computer. Verify its SSH host key fingerprint before you trust it."}
           </Dialog.Description>
           <code className="mt-3 block rounded-[10px] bg-canvas p-3 font-mono text-[13px] break-all select-text">
             {fingerprint}
           </code>
           <p className="mt-4 text-[13px] text-muted">
-            Run this command on that computer. One line should show the exact same fingerprint.
+            {certificate
+              ? "Run this command on that computer. The Certificate SHA-256 line should show the exact same fingerprint."
+              : "Run this command on that computer. One line should show the exact same fingerprint."}
           </p>
           <code className="mt-2 block font-mono text-[12.5px] break-all select-text">
-            {'for key in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$key"; done'}
+            {certificate
+              ? "yuos-remote-desktop status"
+              : 'for key in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$key"; done'}
           </code>
           <div className="flex justify-end gap-2 pt-5">
             <button

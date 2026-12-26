@@ -4,6 +4,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(test)]
+mod certificate_tests;
+#[cfg(test)]
 mod host_key_tests;
 
 use std::collections::HashMap;
@@ -30,9 +32,20 @@ struct Computer {
     rdp_port: u16,
     #[serde(default)]
     ssh_host_key: Option<String>,
+    #[serde(default)]
+    rdp_certificate: Option<String>,
     /// Asked on the first connection.
     #[serde(default)]
     resources: Option<Resources>,
+}
+
+impl Computer {
+    fn same_desktop(&self, other: &Self) -> bool {
+        self.host == other.host
+            && self.rdp_port == other.rdp_port
+            && self.ssh == other.ssh
+            && self.ssh_port == other.ssh_port
+    }
 }
 
 /// What the remote desktop may use of this computer.
@@ -75,8 +88,34 @@ fn host_key_step(stored: Option<&str>, seen: &str) -> HostKeyStep {
     }
 }
 
+enum CertificateStep {
+    Trust,
+    Remember,
+    Ask,
+    Refuse,
+}
+
+fn certificate_step(stored: Option<&str>, seen: &str, ssh: bool) -> CertificateStep {
+    let valid = seen.len() == 95 && seen.bytes().enumerate().all(|(index, byte)| {
+        if index % 3 == 2 {
+            byte == b':'
+        } else {
+            matches!(byte, b'0'..=b'9' | b'A'..=b'F')
+        }
+    });
+    if !valid {
+        return CertificateStep::Refuse;
+    }
+    match stored {
+        Some(known) if known == seen => CertificateStep::Trust,
+        Some(_) => CertificateStep::Refuse,
+        None if ssh => CertificateStep::Remember,
+        None => CertificateStep::Ask,
+    }
+}
+
 #[derive(Clone, Serialize)]
-struct HostKeyEvent<'a> {
+struct TrustEvent<'a> {
     id: &'a str,
     name: &'a str,
     user: &'a str,
@@ -88,13 +127,17 @@ struct PendingKey {
     host: String,
     port: u16,
     fingerprint: String,
-    input: ChildStdin,
     password: String,
 }
 
+enum Pending {
+    HostKey(PendingKey),
+    Certificate { computer: Computer, fingerprint: String },
+}
+
 enum Session {
-    Running,
-    Pending(PendingKey),
+    Starting,
+    Running { input: ChildStdin, pending: Option<Pending> },
     Cancelled,
     Failed(String),
 }
@@ -113,7 +156,7 @@ impl Launcher {
         std::fs::rename(&temporary, &self.file).map_err(|error| error.to_string())
     }
 
-    fn confirm(&self, id: &str, fingerprint: String, mut pending: PendingKey) -> Result<(), String> {
+    fn confirm(&self, id: &str, fingerprint: String, pending: PendingKey, input: &mut ChildStdin) -> Result<(), String> {
         if fingerprint != pending.fingerprint {
             return Err("The SSH host key does not match the one awaiting confirmation.".into());
         }
@@ -132,7 +175,26 @@ impl Launcher {
             computers[index].ssh_host_key = None;
             return Err(format!("Could not save the SSH host key: {error}"));
         }
-        writeln!(pending.input, "trust {}\n{}", pending.fingerprint, pending.password)
+        writeln!(input, "trust {}\n{}", pending.fingerprint, pending.password)
+            .map_err(|error| format!("Could not write to the session: {error}"))
+    }
+
+    fn remember_certificate(&self, started: &Computer, seen: &str, input: &mut ChildStdin) -> Result<(), String> {
+        let mut computers = self.computers.lock().unwrap();
+        let index = computers
+            .iter()
+            .position(|computer| computer.id == started.id)
+            .ok_or("This computer was removed. Could not verify its remote desktop certificate.")?;
+        let computer = &mut computers[index];
+        if !computer.same_desktop(started) || computer.rdp_certificate.is_some() {
+            return Err("The connection settings changed. Connect again to verify the remote desktop certificate.".into());
+        }
+        computer.rdp_certificate = Some(seen.to_owned());
+        if let Err(error) = self.store(&computers) {
+            computers[index].rdp_certificate = None;
+            return Err(format!("Could not save the remote desktop certificate fingerprint: {error}"));
+        }
+        writeln!(input, "trust {seen}")
             .map_err(|error| format!("Could not write to the session: {error}"))
     }
 }
@@ -165,10 +227,16 @@ fn save(launcher: State<'_, Launcher>, mut computer: Computer, password: String)
             } else {
                 computer.ssh_host_key = existing.ssh_host_key.clone();
             }
+            computer.rdp_certificate = if existing.same_desktop(&computer) {
+                existing.rdp_certificate.clone()
+            } else {
+                None
+            };
             *existing = computer.clone();
         }
         None => {
             computer.ssh_host_key = None;
+            computer.rdp_certificate = None;
             computers.push(computer.clone());
         }
     }
@@ -202,7 +270,7 @@ fn connect(app: AppHandle, launcher: State<'_, Launcher>, id: String) -> Result<
         if open.contains_key(&id) {
             return Ok(());
         }
-        open.insert(id.clone(), Session::Running);
+        open.insert(id.clone(), Session::Starting);
     }
     let result = start(&app, &computer);
     if result.is_err() {
@@ -214,18 +282,27 @@ fn connect(app: AppHandle, launcher: State<'_, Launcher>, id: String) -> Result<
 #[tauri::command]
 fn trust(launcher: State<'_, Launcher>, id: String, fingerprint: String, accept: bool) -> Result<(), String> {
     let mut open = launcher.open.lock().unwrap();
-    let not_waiting = "This computer is not waiting for SSH host key confirmation.";
+    let not_waiting = "This computer is not waiting for confirmation.";
     let session = open.get_mut(&id).ok_or(not_waiting)?;
-    let previous = std::mem::replace(session, Session::Running);
-    let Session::Pending(pending) = previous else {
-        *session = previous;
+    let Session::Running { input, pending } = session else {
         return Err(not_waiting.into());
     };
+    let request = pending.take().ok_or(not_waiting)?;
     if !accept {
         *session = Session::Cancelled;
         return Ok(());
     }
-    if let Err(error) = launcher.confirm(&id, fingerprint, pending) {
+    let result = match request {
+        Pending::HostKey(key) => launcher.confirm(&id, fingerprint, key, input),
+        Pending::Certificate { computer, fingerprint: seen } => {
+            if fingerprint != seen {
+                Err("The remote desktop certificate does not match the one awaiting confirmation.".into())
+            } else {
+                launcher.remember_certificate(&computer, &seen, input)
+            }
+        }
+    };
+    if let Err(error) = result {
         *session = Session::Failed(error.clone());
         return Err(error);
     }
@@ -233,34 +310,46 @@ fn trust(launcher: State<'_, Launcher>, id: String, fingerprint: String, accept:
 }
 
 fn handle_host_key(
-    app: &AppHandle,
     computer: &Computer,
     key: &str,
-    mut input: ChildStdin,
+    input: &mut ChildStdin,
     password: String,
-) -> Result<(), String> {
+) -> Result<Option<Pending>, String> {
     match host_key_step(computer.ssh_host_key.as_deref(), key) {
-        HostKeyStep::SendPassword => writeln!(input, "{password}").map_err(|error| error.to_string()),
-        HostKeyStep::Refuse => Err("The computer's SSH host key is invalid or has changed.".into()),
-        HostKeyStep::Ask => {
-            let pending = PendingKey {
-                host: computer.host.clone(),
-                port: computer.ssh_port,
-                fingerprint: key.to_owned(),
-                input,
-                password,
-            };
-            let launcher = app.state::<Launcher>();
-            launcher.open.lock().unwrap().insert(computer.id.clone(), Session::Pending(pending));
-            let event = HostKeyEvent {
-                id: &computer.id,
-                name: &computer.name,
-                user: &computer.user,
-                host: &computer.host,
-                fingerprint: key,
-            };
-            app.emit("host-key", event).map_err(|_| "Could not ask for SSH host key confirmation.".to_owned())
+        HostKeyStep::SendPassword => {
+            writeln!(input, "{password}").map_err(|error| error.to_string())?;
+            Ok(None)
         }
+        HostKeyStep::Refuse => Err("The computer's SSH host key is invalid or has changed.".into()),
+        HostKeyStep::Ask => Ok(Some(Pending::HostKey(PendingKey {
+            host: computer.host.clone(),
+            port: computer.ssh_port,
+            fingerprint: key.to_owned(),
+            password,
+        }))),
+    }
+}
+
+fn handle_certificate(
+    launcher: &Launcher,
+    computer: &Computer,
+    seen: &str,
+    input: &mut ChildStdin,
+) -> Result<Option<Pending>, String> {
+    match certificate_step(computer.rdp_certificate.as_deref(), seen, computer.ssh) {
+        CertificateStep::Trust => {
+            writeln!(input, "trust {seen}").map_err(|error| error.to_string())?;
+            Ok(None)
+        }
+        CertificateStep::Remember => {
+            launcher.remember_certificate(computer, seen, input)?;
+            Ok(None)
+        }
+        CertificateStep::Ask => Ok(Some(Pending::Certificate {
+            computer: computer.clone(),
+            fingerprint: seen.to_owned(),
+        })),
+        CertificateStep::Refuse => Err("The remote desktop certificate is invalid or has changed.".into()),
     }
 }
 
@@ -278,6 +367,9 @@ fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
         if let Some(key) = &computer.ssh_host_key {
             command.args(["--ssh-host-key", key]);
         }
+    }
+    if let Some(certificate) = &computer.rdp_certificate {
+        command.args(["--rdp-certificate", certificate]);
     }
     if let Some(resources) = &computer.resources {
         for (allowed, flag) in [
@@ -306,12 +398,16 @@ fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
         .spawn()
         .map_err(|error| format!("Could not start the session: {error}"))?;
     let mut input = child.stdin.take().ok_or("no session input")?;
-    let mut credentials = if computer.ssh {
-        Some((input, password))
+    let mut ssh_password = if computer.ssh {
+        Some(password)
     } else {
         writeln!(input, "{password}").map_err(|error| error.to_string())?;
         None
     };
+
+    // Keep the pipe open after the password for a possible TLS confirmation.
+    let launcher = app.state::<Launcher>();
+    launcher.open.lock().unwrap().insert(computer.id.clone(), Session::Running { input, pending: None });
 
     let emit = {
         let app = app.clone();
@@ -339,14 +435,50 @@ fn start(app: &AppHandle, computer: &Computer) -> Result<(), String> {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if line == "connected" {
                 emit("connected", None);
-            } else if let Some(key) = line.strip_prefix("ssh-host-key ") {
-                let Some((input, password)) = credentials.take() else { continue };
-                if let Err(error) = handle_host_key(&app, &computer, key, input, password) {
-                    launcher.open.lock().unwrap().insert(id.clone(), Session::Failed(error));
+                continue;
+            }
+            let Some((kind @ ("ssh-host-key" | "rdp-certificate"), fingerprint)) = line.split_once(' ') else {
+                continue;
+            };
+            let mut open = launcher.open.lock().unwrap();
+            let Some(session) = open.get_mut(id) else { break };
+            let Session::Running { input, pending } = session else { continue };
+            if pending.is_some() {
+                *session = Session::Failed("The session requested another confirmation while waiting.".into());
+                continue;
+            }
+            let (event_name, result) = if kind == "ssh-host-key" {
+                let Some(password) = ssh_password.take() else { continue };
+                ("host-key", handle_host_key(&computer, fingerprint, input, password))
+            } else {
+                if ssh_password.is_some() {
+                    *session = Session::Failed("Received a remote desktop certificate before SSH verification.".into());
+                    continue;
+                }
+                ("rdp-certificate", handle_certificate(&launcher, &computer, fingerprint, input))
+            };
+            match result {
+                Ok(None) => continue,
+                Ok(Some(request)) => *pending = Some(request),
+                Err(error) => {
+                    *session = Session::Failed(error);
+                    continue;
                 }
             }
+            drop(open);
+            let event = TrustEvent {
+                id,
+                name: &computer.name,
+                user: &computer.user,
+                host: &computer.host,
+                fingerprint,
+            };
+            if app.emit(event_name, event).is_err() {
+                let what = if kind == "ssh-host-key" { "SSH host key" } else { "remote desktop certificate" };
+                let error = format!("Could not ask for {what} confirmation.");
+                launcher.open.lock().unwrap().insert(id.clone(), Session::Failed(error));
+            }
         }
-        drop(credentials);
         let status = child.wait();
         let session = launcher.open.lock().unwrap().remove(id);
         let error = errors.join().ok().flatten();

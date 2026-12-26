@@ -3,7 +3,7 @@ import { Plus } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { api, type Computer, type HostKeyEvent, type SessionState } from "./api";
+import { api, type Computer, type SessionState, type TrustRequest } from "./api";
 import { ComputerCard } from "./components/ComputerCard";
 import { ComputerDialog } from "./components/ComputerDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
@@ -17,7 +17,7 @@ export function App() {
   const [editing, setEditing] = useState<Computer | null>(null);
   const [dialog, setDialog] = useState(false);
   const [asking, setAsking] = useState<Computer | null>(null);
-  const [hostKeys, setHostKeys] = useState<HostKeyEvent[]>([]);
+  const [requests, setRequests] = useState<TrustRequest[]>([]);
   const [trustError, setTrustError] = useState<string | null>(null);
   const [version, setVersion] = useState("");
   const [update, setUpdate] = useState<Update | null>(null);
@@ -29,17 +29,21 @@ export function App() {
     const unlisten = api.onSession(({ id, state, message }) => {
       setSessions((current) => ({ ...current, [id]: { state, error: message } }));
       if (state === "closed" || state === "failed") {
-        setHostKeys((current) => current.filter((key) => key.id !== id));
+        setRequests((current) => current.filter((request) => request.id !== id));
       }
     });
-    const unlistenKeys = api.onHostKey((key) => {
-      setHostKeys((current) => [...current, key]);
-    });
-    // Both listeners must be ready before a computer can be opened.
-    Promise.all([unlisten, unlistenKeys]).then(() => api.list()).then(setComputers);
+    const enqueue = (request: TrustRequest) => {
+      setSessions((current) => ({ ...current, [request.id]: { state: "connecting" } }));
+      setRequests((current) => [...current, request]);
+    };
+    const unlistenKeys = api.onHostKey((key) => enqueue({ ...key, kind: "host-key" }));
+    const unlistenCertificates = api.onCertificate((cert) => enqueue({ ...cert, kind: "rdp-certificate" }));
+    // All listeners must be ready before a computer can be opened.
+    Promise.all([unlisten, unlistenKeys, unlistenCertificates]).then(() => api.list()).then(setComputers);
     return () => {
       unlisten.then((stop) => stop());
       unlistenKeys.then((stop) => stop());
+      unlistenCertificates.then((stop) => stop());
     };
   }, []);
 
@@ -80,16 +84,16 @@ export function App() {
     await connect(computer);
   }
 
-  async function trust(key: HostKeyEvent, accept: boolean) {
-    setHostKeys((current) => current.filter((item) => item !== key));
+  async function trust(request: TrustRequest, accept: boolean) {
+    setRequests((current) => current.filter((item) => item !== request));
     try {
-      await api.trust(key.id, key.fingerprint, accept);
+      await api.trust(request.id, request.fingerprint, accept);
     } catch (reason) {
-      // The computer may have been removed while SSH was connecting.
-      if (!computers?.some((computer) => computer.id === key.id)) {
-        setTrustError(`${key.name}: ${String(reason)}`);
+      // The computer may have been removed while connecting.
+      if (!computers?.some((computer) => computer.id === request.id)) {
+        setTrustError(`${request.name}: ${String(reason)}`);
       }
-      setSessions((current) => ({ ...current, [key.id]: { state: "failed", error: String(reason) } }));
+      setSessions((current) => ({ ...current, [request.id]: { state: "failed", error: String(reason) } }));
     }
   }
 
@@ -133,7 +137,7 @@ export function App() {
   }
 
   if (!computers) return null;
-  const hostKey = hostKeys[0];
+  const request = requests[0];
 
   return (
     <div className="flex h-full flex-col">
@@ -207,8 +211,12 @@ export function App() {
       </main>
       <ComputerDialog computer={editing} open={dialog} onClose={() => setDialog(false)} onSave={save} />
       <ConnectDialog computer={asking} onClose={() => setAsking(null)} onConnect={allow} />
-      {hostKey && !dialog && !asking && (
-        <HostKeyDialog key={hostKey.id} request={hostKey} onAnswer={(accept) => trust(hostKey, accept)} />
+      {request && !dialog && !asking && (
+        <HostKeyDialog
+          key={`${request.kind}:${request.id}`}
+          request={request}
+          onAnswer={(accept) => trust(request, accept)}
+        />
       )}
     </div>
   );
