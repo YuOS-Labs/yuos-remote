@@ -259,3 +259,60 @@ fn a_list_that_can_be_neither_read_nor_moved_is_left_alone() {
     assert_eq!(ids(&next), ["a1", "b2"]);
     assert_eq!(next.notice(), None);
 }
+
+/// Another program holds the file so that it can be read but not moved.
+/// What is in it cannot be used, and it must not be saved over either.
+#[cfg(windows)]
+#[test]
+fn a_list_that_can_be_neither_used_nor_moved_is_left_alone() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+
+    let content = "{not json";
+    let folder = Folder::with(content);
+    let held = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(folder.file()).unwrap();
+
+    let launcher = Launcher::read(folder.file());
+    assert!(ids(&launcher).is_empty());
+    let notice = launcher.notice().expect("the user is told");
+    assert!(notice.contains(&folder.file().display().to_string()), "{notice} names the list");
+    assert!(launcher.store(&[computer("c3")]).is_err(), "nothing is saved");
+
+    drop(held);
+    assert!(launcher.store(&[computer("c3")]).is_err(), "nor after the file is let go");
+    assert_eq!(fs::read(folder.file()).unwrap(), content.as_bytes());
+    assert!(folder.others().is_empty(), "no file was written beside the list");
+}
+
+/// What cannot be read at all is kept the same way. Here a folder is in the
+/// place of the list.
+#[test]
+fn what_is_in_the_place_of_the_list_and_cannot_be_read_is_kept() {
+    let folder = Folder::new();
+    fs::create_dir(folder.file()).unwrap();
+    fs::write(folder.file().join("inside"), "kept").unwrap();
+
+    let launcher = Launcher::read(folder.file());
+
+    assert!(ids(&launcher).is_empty());
+    assert!(!folder.file().exists(), "it is moved out of the way");
+    let entries: Vec<PathBuf> = fs::read_dir(&folder.0).unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(fs::read(entries[0].join("inside")).unwrap(), b"kept");
+    let notice = launcher.notice().expect("the user is told");
+    assert!(notice.contains(&entries[0].display().to_string()), "{notice} says where it is");
+
+    launcher.store(&[computer("c3")]).expect("the new list is saved");
+    assert_eq!(ids(&Launcher::read(folder.file())), ["c3"]);
+    assert_eq!(fs::read(entries[0].join("inside")).unwrap(), b"kept");
+}
+
+/// The notice says where the old list is, not what was in it.
+#[test]
+fn the_notice_does_not_repeat_what_the_list_held() {
+    let folder = Folder::with(r#"[{"id": "a1", "host": "studio.example", "user": "MARKER-4711""#);
+    let launcher = Launcher::read(folder.file());
+    let notice = launcher.notice().expect("the user is told");
+    assert!(!notice.contains("MARKER-4711"), "{notice}");
+    assert!(!notice.contains("studio.example"), "{notice}");
+}
