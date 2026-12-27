@@ -8,7 +8,7 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
-# ironrdp-client 0.2.0 with TCP_NODELAY on direct connections.
+# ironrdp-client 0.2.0 with TCP_NODELAY on direct connections. Adds a switch to reject server redirection.
 [patch.crates-io]
 ironrdp-client = { path = "vendor/ironrdp-client" }
 

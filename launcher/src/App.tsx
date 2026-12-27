@@ -1,34 +1,61 @@
-import { useEffect, useState } from "react";
-import { Plus } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Plus, X } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { api, type Computer, type SessionState } from "./api";
+import { api, type Computer, type SessionState, type TrustRequest } from "./api";
 import { ComputerCard } from "./components/ComputerCard";
 import { ComputerDialog } from "./components/ComputerDialog";
 import { ConnectDialog } from "./components/ConnectDialog";
+import { HostKeyDialog } from "./components/HostKeyDialog";
 
 type Session = { state: SessionState; error?: string | null };
+const reconnectGuardMs = 600;
 
 export function App() {
   const [computers, setComputers] = useState<Computer[] | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const noticeRequested = useRef(false);
   const [sessions, setSessions] = useState<Record<string, Session>>({});
+  const reconnectAfter = useRef(new Map<string, number>());
   const [editing, setEditing] = useState<Computer | null>(null);
   const [dialog, setDialog] = useState(false);
   const [asking, setAsking] = useState<Computer | null>(null);
+  const [requests, setRequests] = useState<TrustRequest[]>([]);
+  const [trustError, setTrustError] = useState<string | null>(null);
   const [version, setVersion] = useState("");
   const [update, setUpdate] = useState<Update | null>(null);
   const [updating, setUpdating] = useState<string | null>(null);
 
   useEffect(() => {
-    api.list().then(setComputers);
+    if (!noticeRequested.current) {
+      noticeRequested.current = true;
+      api.notice().then(setNotice).catch(() => {});
+    }
     getVersion().then(setVersion);
     check().then(setUpdate).catch(() => {});
-    const unlisten = api.onSession(({ id, state, message }) =>
-      setSessions((current) => ({ ...current, [id]: { state, error: message } })),
-    );
+    const unlisten = api.onSession(({ id, state, message }) => {
+      setSessions((current) => ({ ...current, [id]: { state, error: message } }));
+      if (state === "closed" || state === "failed") {
+        // A slow disconnect can expose the card long after the original click.
+        if (reconnectAfter.current.has(id)) {
+          reconnectAfter.current.set(id, performance.now() + reconnectGuardMs);
+        }
+        setRequests((current) => current.filter((request) => request.id !== id));
+      }
+    });
+    const enqueue = (request: TrustRequest) => {
+      setSessions((current) => ({ ...current, [request.id]: { state: "connecting" } }));
+      setRequests((current) => [...current, request]);
+    };
+    const unlistenKeys = api.onHostKey((key) => enqueue({ ...key, kind: "host-key" }));
+    const unlistenCertificates = api.onCertificate((cert) => enqueue({ ...cert, kind: "rdp-certificate" }));
+    // All listeners must be ready before a computer can be opened.
+    Promise.all([unlisten, unlistenKeys, unlistenCertificates]).then(() => api.list()).then(setComputers);
     return () => {
       unlisten.then((stop) => stop());
+      unlistenKeys.then((stop) => stop());
+      unlistenCertificates.then((stop) => stop());
     };
   }, []);
 
@@ -50,6 +77,9 @@ export function App() {
   async function connect(computer: Computer) {
     const state = sessions[computer.id]?.state;
     if (state === "connecting" || state === "connected") return;
+    if (performance.now() < (reconnectAfter.current.get(computer.id) ?? 0)) return;
+    reconnectAfter.current.delete(computer.id);
+    setTrustError(null);
     if (!computer.resources) {
       setAsking(computer);
       return;
@@ -62,14 +92,44 @@ export function App() {
     }
   }
 
+  async function disconnect(id: string) {
+    // Also guard the card if the command fails before a session event arrives.
+    reconnectAfter.current.set(id, performance.now() + reconnectGuardMs);
+    try {
+      await api.disconnect(id);
+    } catch (reason) {
+      setSessions((current) => ({ ...current, [id]: { state: "failed", error: String(reason) } }));
+    }
+  }
+
   async function allow(computer: Computer) {
     setAsking(null);
-    await save(computer, "");
+    try {
+      await save(computer, "");
+    } catch (reason) {
+      // Nothing was saved, so nothing connects. The card says why, as it does when a connection fails.
+      setSessions((current) => ({ ...current, [computer.id]: { state: "failed", error: String(reason) } }));
+      return;
+    }
     await connect(computer);
+  }
+
+  async function trust(request: TrustRequest, accept: boolean) {
+    setRequests((current) => current.filter((item) => item !== request));
+    try {
+      await api.trust(request.id, request.fingerprint, accept);
+    } catch (reason) {
+      // The computer may have been removed while connecting.
+      if (!computers?.some((computer) => computer.id === request.id)) {
+        setTrustError(`${request.name}: ${String(reason)}`);
+      }
+      setSessions((current) => ({ ...current, [request.id]: { state: "failed", error: String(reason) } }));
+    }
   }
 
   async function remove(computer: Computer) {
     await api.remove(computer.id);
+    reconnectAfter.current.delete(computer.id);
     setComputers((current) => (current ?? []).filter((item) => item.id !== computer.id));
   }
 
@@ -108,6 +168,7 @@ export function App() {
   }
 
   if (!computers) return null;
+  const request = requests[0];
 
   return (
     <div className="flex h-full flex-col">
@@ -148,9 +209,23 @@ export function App() {
           )}
         </div>
       </header>
-      <main className="flex-1 overflow-y-auto px-8 pb-8">
+      <main className="flex flex-1 flex-col overflow-y-auto px-8 pb-8">
+        {notice !== null && (
+          <div role="alert" className="mb-4 flex items-start gap-3 rounded-[10px] bg-danger/5 px-4 py-3 text-danger">
+            <p className="min-w-0 flex-1 text-[13px] wrap-anywhere whitespace-pre-wrap select-text">{notice}</p>
+            <button
+              type="button"
+              aria-label="Dismiss"
+              onClick={() => setNotice(null)}
+              className="grid h-6 w-6 shrink-0 place-items-center rounded-md transition hover:bg-danger/10"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+        {trustError && <p role="alert" className="mb-4 text-[13px] text-danger">{trustError}</p>}
         {computers.length === 0 ? (
-          <div className="grid h-full place-items-center pb-16">
+          <div className="grid flex-1 place-items-center pb-16">
             <button
               onClick={() => open(null)}
               className="flex flex-col items-center gap-5 rounded-[18px] px-10 py-8 transition hover:bg-white/70"
@@ -171,6 +246,7 @@ export function App() {
                 state={sessions[computer.id]?.state}
                 error={sessions[computer.id]?.state === "failed" ? sessions[computer.id]?.error : null}
                 onConnect={() => connect(computer)}
+                onDisconnect={() => disconnect(computer.id)}
                 onEdit={() => open(computer)}
                 onRemove={() => remove(computer)}
               />
@@ -180,6 +256,13 @@ export function App() {
       </main>
       <ComputerDialog computer={editing} open={dialog} onClose={() => setDialog(false)} onSave={save} />
       <ConnectDialog computer={asking} onClose={() => setAsking(null)} onConnect={allow} />
+      {request && !dialog && !asking && (
+        <HostKeyDialog
+          key={`${request.kind}:${request.id}`}
+          request={request}
+          onAnswer={(accept) => trust(request, accept)}
+        />
+      )}
     </div>
   );
 }

@@ -9,13 +9,36 @@
 | `vendor/ironrdp-client/` | IronRDP's client 0.2.0 with `TCP_NODELAY` on direct connections; upstream leaves Nagle's algorithm on, which holds back input and frame acknowledgements on the loopback hop to the SSH tunnel. Also drops an import that the `sound` feature leaves unused |
 | `assets/icon.svg` | App icon source |
 
-The launcher starts the session with the connection on the command line and the
-password on standard input. What the computer may not use, asked on the first
-connection and kept with the computer, comes as `--no-clipboard`, `--no-sound`,
-`--no-microphone`, `--no-camera`, `--no-location` and `--no-windows-key`. The
-session prints `ssh-host-key <fingerprint>` and
-`connected` on standard output and errors on standard error; the launcher pins
-the first SSH host key it sees.
+The launcher starts the session with the connection on the command line.
+The launcher asks about resource sharing on the first connection and saves
+the choices with the computer. It passes restrictions as `--no-clipboard`, `--no-sound`,
+`--no-microphone`, `--no-camera`, `--no-location` and `--no-windows-key`.
+
+For SSH, the session completes key exchange and prints
+`ssh-host-key <fingerprint>` on standard output before reading standard input.
+On the first connection the launcher asks the user to verify the fingerprint.
+After confirmation it saves the fingerprint to disk, then writes
+`trust <fingerprint>` and the password on separate lines to standard input.
+Cancelling closes the pipe without sending either line. On later connections
+the launcher passes the saved fingerprint as `--ssh-host-key`. Both processes
+check for an exact match before the launcher sends just the password.
+
+For direct connections the launcher writes the password immediately. In both
+modes it keeps standard input open for certificate confirmation. The session
+sends credentials over RDP only after TLS succeeds.
+
+The session accepts certificates that pass system trust and hostname checks.
+Otherwise it checks the SHA-256 fingerprint of the DER certificate against
+`--rdp-certificate` and stops on a mismatch. Without a saved fingerprint it
+rejects the handshake and prints `rdp-certificate <fingerprint>` on standard
+output. The launcher asks the user to verify it for a direct connection.
+Through an authenticated SSH tunnel it remembers the fingerprint automatically.
+In both cases it saves the fingerprint before writing `trust <fingerprint>`
+on standard input. The session retries with that fingerprint and keeps it
+for reconnects. Cancelling closes the pipe without a reply.
+
+The session prints `connected` on standard output when the desktop opens
+and reports errors on standard error.
 
 ## Session window
 
@@ -50,22 +73,35 @@ cp target/release/yuos-remote-session \
 cd launcher && npm ci && npx tauri build --no-bundle
 ```
 
-The session window also runs on its own:
+To run the session on its own, replace `SHA256:…` with the fingerprint from
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the Yu OS computer
+(or use the corresponding public key for another host key type). Replace
+`AA:BB:…` with the full **Certificate SHA-256** fingerprint from
+`yuos-remote-desktop status` on that computer.
 
 ```bash
-echo "$PASSWORD" | target/release/yuos-remote-session --host HOST --user USER --ssh
+(IFS= read -rs -p 'Password: ' password && printf '%s\n' "$password") | \
+  target/release/yuos-remote-session --host HOST --user USER --ssh --ssh-host-key 'SHA256:…' \
+    --rdp-certificate 'AA:BB:…'
 ```
 
 `YUOS_REMOTE_LOG=debug` turns on logging.
 
 ## Releases
 
-Every push builds the macOS (Apple silicon) and Windows installers in
-`.github/workflows/build.yml`. Pushing a `v*` tag publishes them as a GitHub
-release together with the signed update (`latest.json`) that installed apps
-check. Bump the version in `Cargo.toml`, `launcher/package.json` and
-`launcher/src-tauri/tauri.conf.json` first.
+On pushes to `main` and pull requests, `.github/workflows/build.yml` builds
+unsigned macOS (Apple silicon) and Windows installers without update packages.
+Pushing a `v*` tag publishes the installers, signed updates and `latest.json`
+as a GitHub release. Bump the version in `Cargo.toml`, `launcher/package.json`
+and `launcher/src-tauri/tauri.conf.json` first. Installed apps check
+`latest.json` and only accept updates signed with the key whose public half
+is in `tauri.conf.json`.
 
-Updates are signed with the key in the `TAURI_SIGNING_PRIVATE_KEY` and
-`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets; its public half is in
-`tauri.conf.json`. Apps only install updates signed with that key.
+The repository owner must complete these steps in GitHub settings before
+publishing a release. The workflow cannot configure these settings.
+
+1. Create a `release` environment, add required reviewers and restrict
+   deployments to tags matching `v*`.
+2. Store the signing key and its password as environment secrets named
+   `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+3. Delete any repository secrets with the same names.

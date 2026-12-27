@@ -93,6 +93,10 @@ pub(crate) fn apply_server_redirection(
     config: &mut Config,
     redirection: &ServerRedirectionPdu,
 ) -> ConnectorResult<String> {
+    if !config.follow_server_redirection {
+        return Err(reason_err!("Redirect", "server redirection rejected by client policy"));
+    }
+
     #[cfg(windows)]
     if matches!(config.transport, Transport::NamedPipe { .. }) {
         return Err(reason_err!(

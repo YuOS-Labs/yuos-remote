@@ -1901,7 +1901,13 @@ impl RdpClient {
                         }
                         Ok(false) => break,
                         Err(error) => {
-                            let error = ironrdp_session::custom_err!("server redirection", error);
+                            let error = if self.config.follow_server_redirection {
+                                ironrdp_session::custom_err!("server redirection", error)
+                            } else {
+                                // Display does not include the source of a custom session error.
+                                ironrdp_session::reason_err!("server redirection", "rejected by client policy")
+                                    .with_source(error)
+                            };
                             if !self.send_output_event(RdpOutputEvent::Terminated(Err(error))).await {
                                 self.emit_user_initiated_termination();
                             }

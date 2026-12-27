@@ -42,6 +42,23 @@ button appears in the top-right corner of the app.
    - **Account** and **Password** — your account on that computer
 3. **Click the computer** to open its desktop.
 
+The first time you connect to a computer over SSH, Yu Remote shows its host
+key fingerprint. Run this command in a trusted terminal on the Yu OS computer.
+
+```sh
+for key in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$key"; done
+```
+
+Choose **Trust and connect** only if the complete `SHA256:…` fingerprint
+matches one of the lines exactly. Otherwise, choose **Cancel**. Yu Remote
+saves the verified fingerprint and checks it on later connections.
+
+If you turn off **SSH**, Yu Remote shows the remote desktop certificate
+fingerprint on your first direct connection. Run `yuos-remote-desktop status`
+in a trusted terminal on the Yu OS computer. Choose **Trust and connect**
+only if the entire fingerprint matches the **Certificate SHA-256** line.
+Otherwise, choose **Cancel**.
+
 The first time you open Yu Remote, your system may ask you to confirm it:
 
 - **macOS:** open **System Settings → Privacy & Security** and choose
@@ -84,7 +101,9 @@ Every other key goes to the remote desktop. On Windows that includes the
 <kbd>Win</kbd> key and its shortcuts, <kbd>Alt</kbd> + <kbd>Tab</kbd>,
 <kbd>Alt</kbd> + <kbd>Esc</kbd> and <kbd>Ctrl</kbd> + <kbd>Esc</kbd> while the
 remote window is in front, unless **Windows key** is turned off for the
-computer. <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Del</kbd> stays with your PC.
+computer. One of these keys that was already held down when you switched to
+the remote window stays with your PC until you let go of it.
+<kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Del</kbd> stays with your PC.
 
 ## Troubleshooting
 
@@ -94,6 +113,10 @@ computer accepts password sign-in over SSH.
 **The computer's SSH host key changed.** The computer was reinstalled, or the
 address now leads to a different machine. If you expected the change, remove
 the computer and add it again.
+
+**The remote desktop certificate changed.** The computer was reinstalled, or
+the address now leads to a different machine. If you expected the change,
+remove the computer and add it again.
 
 **The desktop doesn't open.** On the computer, `yuos-remote-desktop status`
 shows whether remote desktop is running.
