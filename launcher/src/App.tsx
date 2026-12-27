@@ -104,7 +104,13 @@ export function App() {
 
   async function allow(computer: Computer) {
     setAsking(null);
-    await save(computer, "");
+    try {
+      await save(computer, "");
+    } catch (reason) {
+      // Nothing was saved, so nothing connects. The card says why, as it does when a connection fails.
+      setSessions((current) => ({ ...current, [computer.id]: { state: "failed", error: String(reason) } }));
+      return;
+    }
     await connect(computer);
   }
 
