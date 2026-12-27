@@ -86,8 +86,9 @@ fn a_list_that_was_kept_is_not_written_through_another_name() {
     assert_eq!(ids(&Launcher::read(folder.file())), ["c3", "d4"]);
 }
 
-/// The same for a list that is in use: another name for the file it is in
-/// does not let a save that is under way change it before it is replaced.
+/// What an earlier save left under the name `computers.json.tmp` is not
+/// written into either. Here it has a second name, and under that name it
+/// stays as it was.
 #[test]
 fn a_file_left_from_an_earlier_save_is_not_written_into() {
     let folder = Folder::with("[]");
@@ -101,6 +102,69 @@ fn a_file_left_from_an_earlier_save_is_not_written_into() {
     assert_eq!(fs::read(&elsewhere).unwrap(), b"left behind", "what was there is as it was under its other name");
     assert_eq!(ids(&Launcher::read(folder.file())), ["c3"]);
     assert_eq!(folder.names(), ["computers.json", "elsewhere"], "nothing else is left");
+}
+
+/// The list that is in use can have the name `computers.json.tmp` as well.
+/// Saving still ends with the new list in place.
+#[test]
+fn the_list_in_use_can_be_saved_when_it_has_the_other_name_too() {
+    let folder = Folder::with("[]");
+    fs::hard_link(folder.file(), folder.beside()).unwrap();
+    let launcher = Launcher::read(folder.file());
+    assert_eq!(launcher.notice(), None);
+
+    launcher.store(&[computer("c3")]).expect("the new list is saved");
+
+    assert_eq!(ids(&Launcher::read(folder.file())), ["c3"]);
+    assert_eq!(folder.names(), ["computers.json"]);
+}
+
+/// A folder under the name `computers.json.tmp` cannot be put out of the
+/// way. Nothing is saved then, and the folder and the list stay as they were.
+#[test]
+fn nothing_is_saved_when_the_other_name_cannot_be_cleared() {
+    let folder = Folder::with("[]");
+    fs::create_dir(folder.beside()).unwrap();
+    fs::write(folder.beside().join("inside"), "kept").unwrap();
+    let launcher = Launcher::read(folder.file());
+
+    let refused = launcher.store(&[computer("c3")]).expect_err("not saved");
+
+    assert!(!refused.trim().is_empty());
+    assert_eq!(fs::read(folder.beside().join("inside")).unwrap(), b"kept");
+    assert_eq!(fs::read(folder.file()).unwrap(), b"[]");
+    assert_eq!(folder.names(), ["computers.json", "computers.json.tmp"]);
+}
+
+/// Another program has the file under the name `computers.json.tmp` open
+/// and lets others write to it but not remove it. Nothing is saved, the
+/// reason is the one for not removing it, and the file is not written into.
+#[cfg(windows)]
+#[test]
+fn a_file_that_cannot_be_removed_is_not_written_into() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+
+    let folder = Folder::with("[]");
+    let elsewhere = folder.0.join("elsewhere");
+    fs::write(folder.beside(), "left behind").unwrap();
+    fs::hard_link(folder.beside(), &elsewhere).unwrap();
+    let held =
+        fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(folder.beside()).unwrap();
+    let launcher = Launcher::read(folder.file());
+    let reason = fs::remove_file(folder.beside()).expect_err("it cannot be removed").to_string();
+
+    let refused = launcher.store(&[computer("c3")]).expect_err("not saved");
+
+    assert_eq!(refused, reason);
+    assert_eq!(fs::read(&elsewhere).unwrap(), b"left behind", "it was not written into");
+    assert_eq!(fs::read(folder.file()).unwrap(), b"[]", "the list is as it was");
+
+    drop(held);
+    launcher.store(&[computer("c3")]).expect("saved once the file is let go");
+    assert_eq!(fs::read(&elsewhere).unwrap(), b"left behind");
+    assert_eq!(ids(&Launcher::read(folder.file())), ["c3"]);
 }
 
 /// A save that was cut short leaves `computers.json.tmp` behind. The next
